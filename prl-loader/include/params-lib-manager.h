@@ -13,11 +13,12 @@ typedef enum {
     PRL_MGR_ERR_IMAGE,           /* Сигнатура, размеры, смещения или выравнивание. */
     PRL_MGR_ERR_MEMORY,
     PRL_MGR_ERR_CRC,
-    PRL_MGR_ERR_ENV
+    PRL_MGR_ERR_ENV,
+    PRL_MGR_ERR_FREE             /* Откат не завершён, возможна утечка региона. */
 } PRL_MGR_STATUS_T;
 
 /* Вызывает один диспетчер до запуска потребителей. Восстановление из NVM
- * выполняется отдельно. Повторный запуск после ошибки загрузки допустим. */
+ * выполняется отдельно. После ERR_FREE проверить состояние памяти до повтора. */
 PRL_MGR_STATUS_T prl_mgr_params_init(void);
 
 #endif

@@ -181,13 +181,12 @@ PRL_MGR_STATUS_T prl_mgr_load_params_bin(CRC_READER_T *reader)
     }
 
     /* Единственная аллокация. Проверяем базу до первого типизированного доступа. */
-    void *region = prl_shared_alloc(total_size, alignment);
-    if (region == NULL) {
+    void *region = NULL;
+    if (!prl_shared_alloc(total_size, alignment, &region) || (region == NULL)) {
         return PRL_MGR_ERR_MEMORY;
     }
     if (((uintptr_t)region % alignment) != 0U) {
-        prl_shared_free(region);
-        return PRL_MGR_ERR_MEMORY;
+        return prl_shared_free(region) ? PRL_MGR_ERR_MEMORY : PRL_MGR_ERR_FREE;
     }
 
     /* ctx расположен по адресу региона. В ENV передаётся сам ctx, не &ctx. */
@@ -208,8 +207,9 @@ PRL_MGR_STATUS_T prl_mgr_load_params_bin(CRC_READER_T *reader)
 
     /* При успехе время жизни региона больше времени жизни загрузчика.
      * Если публикация не удалась, SDK должен оставить ENV без изменений. */
-    if (status != PRL_MGR_OK) {
-        prl_shared_free(region);
+    if ((status != PRL_MGR_OK) && !prl_shared_free(region)) {
+        /* Ошибка отката имеет приоритет над исходной ошибкой. */
+        return PRL_MGR_ERR_FREE;
     }
     return status;
 }

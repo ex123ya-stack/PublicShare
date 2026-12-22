@@ -40,7 +40,7 @@ def cases():
     yield "crc_legacy", valid[:28] + zlib.crc32(valid[:28] + bytes(4) + valid[32:]).to_bytes(4, sys.byteorder) + valid[32:]
     yield "large", image(sys.byteorder, size=40000)
     yield "align1", image(sys.byteorder, align=1)
-    for name in ("normal", "short", "nomem", "misaligned", "io", "eof", "env", "retry", "close"):
+    for name in ("normal", "short", "nomem", "misaligned", "free_align", "free_env", "io", "eof", "env", "retry", "close"):
         yield name, valid
 
     for name, pos in (("crc_header", 28), ("crc_desc", 39), ("crc_gap", 32),

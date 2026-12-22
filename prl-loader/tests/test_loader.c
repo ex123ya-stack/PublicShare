@@ -67,12 +67,13 @@ int __wrap_close(int fd)
     return rc;
 }
 
-void *prl_shared_alloc(size_t size, size_t alignment)
+bool prl_shared_alloc(size_t size, size_t alignment, void **base)
 {
     ++alloc_calls;
     assert(allocation == NULL);
     if (is_case("nomem")) {
-        return NULL;
+        *base = NULL;
+        return false;
     }
 
     /* На хосте имитируем контракт общего региона. Размер не обязан быть
@@ -81,24 +82,30 @@ void *prl_shared_alloc(size_t size, size_t alignment)
     region_bytes = size;
     assert(posix_memalign(&allocation, a, size) == 0);
     memset(allocation, 0xA5, size);
-    if (is_case("misaligned")) {
-        return (unsigned char *)allocation + 1U;
+    if (is_case("misaligned") || is_case("free_align")) {
+        *base = (unsigned char *)allocation + 1U;
+        return true;
     }
-    return allocation;
+    *base = allocation;
+    return true;
 }
 
-void prl_shared_free(void *base)
+bool prl_shared_free(void *base)
 {
     assert(published == NULL);
     assert(allocation != NULL);
-    if (is_case("misaligned")) {
+    if (is_case("misaligned") || is_case("free_align")) {
         assert(base == (unsigned char *)allocation + 1U);
     } else {
         assert(base == allocation);
     }
     ++free_calls;
+    if (is_case("free_align") || is_case("free_env")) {
+        return false;
+    }
     free(allocation);
     allocation = NULL;
+    return true;
 }
 
 OSBOOLEAN set_envp(int pid, const char *name, void *value)
@@ -131,7 +138,7 @@ OSBOOLEAN set_envp(int pid, const char *name, void *value)
     for (size_t i = 0U; i < data_len; ++i) {
         assert(ctx->data[i] == (uint8_t)(i % 251U));
     }
-    if (is_case("env") || (is_case("retry") && (env_calls == 1U))) {
+    if (is_case("env") || is_case("free_env") || (is_case("retry") && (env_calls == 1U))) {
         return 0;
     }
     published = value;
@@ -158,6 +165,12 @@ int main(int argc, char **argv)
         assert(rc == PRL_MGR_ERR_TRUNCATED);
     } else if (strncmp(scenario, "bad_", 4U) == 0) {
         assert(rc == PRL_MGR_ERR_IMAGE && alloc_calls == 0U);
+    } else if (is_case("free_align") || is_case("free_env")) {
+        assert(rc == PRL_MGR_ERR_FREE && published == NULL);
+        assert(alloc_calls == 1U && free_calls == 1U && allocation != NULL);
+        assert(env_calls == (is_case("free_env") ? 1U : 0U));
+        free(allocation); /* Убираем имитацию утечки после проверки. */
+        return 0;
     } else if (is_case("nomem") || is_case("misaligned")) {
         assert(rc == PRL_MGR_ERR_MEMORY);
     } else if (is_case("io")) {
