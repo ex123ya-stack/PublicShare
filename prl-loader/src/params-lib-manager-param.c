@@ -50,26 +50,32 @@ static PRL_MGR_STATUS_T load_header(CRC_READER_T *reader,
         return PRL_MGR_ERR_IMAGE;
     }
 
-    /* Смещения секций абсолютные от начала файла. Возможны отступы.
-     * Считаем в 64 битах, чтобы не завернуть сумму на 32-битном PowerPC. */
-    const uint64_t desc_end = (uint64_t)header->desc_offset +
-        (uint64_t)header->desc_count * sizeof(PRL_PARAM_IMAGE_DESC_T);
-    const uint64_t data_end = (uint64_t)header->data_offset + header->data_size;
+    /* Сначала проверяем смещения. Длина первой секции ограничена
+     * началом второй, длина второй — концом файла. */
     if ((header->total_size != reader->size) ||
         (header->desc_offset < sizeof(*header)) ||
         (header->data_offset < sizeof(*header)) ||
-        (desc_end > header->total_size) || (data_end > header->total_size) ||
-        ((desc_end > header->data_offset) && (data_end > header->desc_offset))) {
+        (header->desc_offset > header->total_size) ||
+        (header->data_offset > header->total_size)) {
+        return PRL_MGR_ERR_IMAGE;
+    }
+
+    /* Максимум UINT16_MAX записей по 8 байт. */
+    const uint32_t desc_size = header->desc_count * (uint32_t)sizeof(PRL_PARAM_IMAGE_DESC_T);
+    const bool descs_first = header->desc_offset < header->data_offset;
+    const uint32_t desc_limit = descs_first ? header->data_offset : header->total_size;
+    const uint32_t data_limit = descs_first ? header->total_size : header->desc_offset;
+    if ((desc_size > desc_limit - header->desc_offset) ||
+        (header->data_size > data_limit - header->data_offset)) {
         return PRL_MGR_ERR_IMAGE;
     }
     return PRL_MGR_OK;
 }
 
-/* alignment положителен и является степенью двойки. Здесь и далее
- * промежуточные размеры заведомо помещаются в uint64_t при данном ABI. */
-static uint64_t align_up(uint64_t value, uint64_t alignment)
+/* Вызывается для степеней двойки после проверки запаса на отступ. */
+static size_t align_up(size_t value, size_t alignment)
 {
-    const uint64_t mask = alignment - 1U;
+    const size_t mask = alignment - 1U;
     return (value + mask) & ~mask;
 }
 
@@ -149,14 +155,22 @@ PRL_MGR_STATUS_T prl_mgr_load_params_bin(CRC_READER_T *reader)
     }
 
     /* RAM: [ctx][padding][runtime descs][padding][data]. */
-    const uint64_t descs_offset = align_up(sizeof(PRL_PARAMS_CONTEXT_T),
-                                          _Alignof(PRL_PARAM_DESC_T));
-    const uint64_t descs_size = (uint64_t)header.desc_count * sizeof(PRL_PARAM_DESC_T);
-    const uint64_t data_offset = align_up(descs_offset + descs_size, align);
-    const uint64_t total_size = data_offset + header.data_size;
-    if (total_size > SIZE_MAX) {
+    const size_t descs_offset = align_up(sizeof(PRL_PARAMS_CONTEXT_T),
+                                         _Alignof(PRL_PARAM_DESC_T));
+    /* Проверяем запас до умножения и округления вверх. */
+    if (header.desc_count > (SIZE_MAX - descs_offset) / sizeof(PRL_PARAM_DESC_T)) {
         return PRL_MGR_ERR_IMAGE;
     }
+    const size_t descs_end = descs_offset + header.desc_count * sizeof(PRL_PARAM_DESC_T);
+    if (descs_end > SIZE_MAX - (align - 1U)) {
+        return PRL_MGR_ERR_IMAGE;
+    }
+
+    const size_t data_offset = align_up(descs_end, align);
+    if (header.data_size > SIZE_MAX - data_offset) {
+        return PRL_MGR_ERR_IMAGE;
+    }
+    const size_t total_size = data_offset + header.data_size;
 
     size_t alignment = _Alignof(PRL_PARAMS_CONTEXT_T);
     if (alignment < _Alignof(PRL_PARAM_DESC_T)) {
@@ -167,7 +181,7 @@ PRL_MGR_STATUS_T prl_mgr_load_params_bin(CRC_READER_T *reader)
     }
 
     /* Единственная аллокация. Проверяем базу до первого типизированного доступа. */
-    void *region = prl_shared_alloc((size_t)total_size, alignment);
+    void *region = prl_shared_alloc(total_size, alignment);
     if (region == NULL) {
         return PRL_MGR_ERR_MEMORY;
     }
@@ -179,8 +193,8 @@ PRL_MGR_STATUS_T prl_mgr_load_params_bin(CRC_READER_T *reader)
     /* ctx расположен по адресу региона. В ENV передаётся сам ctx, не &ctx. */
     PRL_PARAMS_CONTEXT_T *ctx = region;
     uint8_t *base = region;
-    ctx->descs = (PRL_PARAM_DESC_T *)&base[(size_t)descs_offset];
-    ctx->data = &base[(size_t)data_offset];
+    ctx->descs = (PRL_PARAM_DESC_T *)&base[descs_offset];
+    ctx->data = &base[data_offset];
     ctx->desc_count = header.desc_count;
 
     status = load_payload(reader, &header, ctx);
