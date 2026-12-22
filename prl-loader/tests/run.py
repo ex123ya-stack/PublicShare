@@ -1,0 +1,83 @@
+"""Независимые эталонные образы и проверки поведения загрузчика."""
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import zlib
+
+ROOT = Path(__file__).resolve().parents[1]
+PATCH = ROOT / "tools" / "patch_crc.py"
+
+
+def image(endian, padded=False, size=8, align=64):
+    order = ">" if endian == "big" else "<"
+    # Дескриптор 0 специально указывает дальше, чем дескриптор 1.
+    descs = struct.pack(order + "IHHIHH", 4, 4, 0x180, 0, 2, 1)
+    first, middle, tail = (b"a" * 7, b"b" * 177, b"end") if padded else (b"", b"", b"")
+    data = bytes(i % 251 for i in range(size))
+    desc_offset = 32 + len(first)
+    data_offset = desc_offset + len(descs) + len(middle)
+    total_size = data_offset + size + len(tail)
+    hdr = struct.pack(order + "8I", 0xDEF1412, total_size, desc_offset, 2,
+                      data_offset, size, align, 0)
+    raw = hdr + first + descs + middle + data + tail
+    return raw[:28] + zlib.crc32(raw).to_bytes(4, endian) + raw[32:]
+
+
+def cases():
+    valid = image(sys.byteorder)
+    padded = image(sys.byteorder, padded=True)
+    yield "missing", None
+    yield "header_eof", valid[:27]
+    yield "bad_truncated", valid[:-1]
+    yield "bad_extra", valid + b"x"
+    yield "padded", padded
+    yield "large", image(sys.byteorder, size=40000)
+    yield "align1", image(sys.byteorder, align=1)
+    for name in ("normal", "short", "nomem", "misaligned", "io", "eof", "env", "retry", "close"):
+        yield name, valid
+
+    for name, pos in (("crc_header", 28), ("crc_desc", 39), ("crc_gap", 32),
+                      ("crc_data", -4), ("crc_tail", -1)):
+        buf = bytearray(padded)
+        buf[pos] ^= 1
+        yield name, buf
+
+    # Поменять допустимое поле заголовка без обновления CRC.
+    buf = bytearray(valid)
+    buf[24:28] = (32).to_bytes(4, sys.byteorder)
+    yield "crc_alignment", buf
+
+    for name, index, value in (("magic", 0, 0), ("count", 3, 65536),
+                               ("offset", 2, 0xFFFFFFFF), ("overlap", 4, 40),
+                               ("length", 5, 0xFFFFFFFF), ("alignment", 6, 3),
+                               ("zero", 6, 0), ("budget", 1, 0xFFFFFFFF)):
+        buf = bytearray(valid)
+        buf[index * 4:index * 4 + 4] = value.to_bytes(4, sys.byteorder)
+        yield "bad_" + name, buf
+
+
+def main():
+    binary = Path(sys.argv[1]).resolve()
+    with tempfile.TemporaryDirectory() as work:
+        path = Path(work) / "params.bin"
+        for number, (name, content) in enumerate(cases(), 1):
+            if content is not None:
+                path.write_bytes(content)
+            subprocess.run([binary, name], cwd=work, check=True)
+        print(f"OK: {number} loader scenarios ({sys.byteorder}-endian host)")
+
+        # Проверяем CLI упаковщика независимо от порядка байтов хоста.
+        source = Path(work) / "params.raw"
+        for endian in ("little", "big"):
+            expected = image(endian, padded=True)
+            source.write_bytes(expected[:28] + b"test" + expected[32:])
+            subprocess.run([sys.executable, PATCH, source, path, "--endian", endian],
+                           check=True)
+            assert path.read_bytes() == expected
+        print("OK: Python CRC patcher, little- and big-endian")
+
+
+if __name__ == "__main__":
+    main()

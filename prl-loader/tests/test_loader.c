@@ -1,0 +1,180 @@
+/* Каждый тест запускается в своём процессе из run.py. Реальные open/read/fstat
+ * работают с файлом, который независимо от C-кода сформировал Python. */
+#include "params-lib-manager.h"
+#include "params-lib-internal.h"
+#include "prl-crc32.h"
+#include "prl-memory.h"
+#include "prl-reader.h"
+#include <ose.h>
+
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static const char *scenario;
+static PRL_PARAMS_CONTEXT_T *published;
+static void *allocation;
+static size_t region_bytes;
+static unsigned int alloc_calls;
+static unsigned int free_calls;
+static unsigned int env_calls;
+static unsigned int read_calls;
+
+static int is_case(const char *name)
+{
+    return strcmp(scenario, name) == 0;
+}
+
+/* GNU ld --wrap: проверяем короткие чтения, EOF, EINTR и отказ после mmap. */
+ssize_t __real_read(int fd, void *buffer, size_t size);
+ssize_t __wrap_read(int fd, void *buffer, size_t size)
+{
+    ++read_calls;
+    if (is_case("short")) {
+        if (read_calls == 1U) {
+            errno = EINTR;
+            return -1;
+        }
+        if (size > 3U) {
+            size = 3U;
+        }
+    }
+    if ((read_calls == 2U) && is_case("io")) {
+        errno = EIO;
+        return -1;
+    }
+    if ((read_calls == 4U) && is_case("eof")) {
+        return 0;
+    }
+    return __real_read(fd, buffer, size);
+}
+
+int __real_close(int fd);
+int __wrap_close(int fd)
+{
+    int rc = __real_close(fd);
+    if (is_case("close")) {
+        errno = EIO;
+        rc = -1;
+    }
+    return rc;
+}
+
+void *prl_shared_alloc(size_t size, size_t alignment)
+{
+    ++alloc_calls;
+    assert(allocation == NULL);
+    if (is_case("nomem")) {
+        return NULL;
+    }
+
+    /* На хосте имитируем контракт общего региона. Размер не обязан быть
+     * кратным выравниванию. Это не реализация общей памяти OSE. */
+    const size_t a = alignment < sizeof(void *) ? sizeof(void *) : alignment;
+    region_bytes = size;
+    assert(posix_memalign(&allocation, a, size) == 0);
+    memset(allocation, 0xA5, size);
+    if (is_case("misaligned")) {
+        return (unsigned char *)allocation + 1U;
+    }
+    return allocation;
+}
+
+void prl_shared_free(void *base)
+{
+    assert(published == NULL);
+    assert(allocation != NULL);
+    if (is_case("misaligned")) {
+        assert(base == (unsigned char *)allocation + 1U);
+    } else {
+        assert(base == allocation);
+    }
+    ++free_calls;
+    free(allocation);
+    allocation = NULL;
+}
+
+OSBOOLEAN set_envp(int pid, const char *name, void *value)
+{
+    ++env_calls;
+    assert(pid == 0);
+    assert(strcmp(name, PRL_PARAMS_CTX_ENV_NAME) == 0);
+    assert(value == allocation);
+    assert(published == NULL);
+
+    /* Проверяем содержимое именно в момент публикации. */
+    const PRL_PARAMS_CONTEXT_T *ctx = value;
+    assert(ctx->desc_count == 2U);
+    assert((uintptr_t)ctx->descs % _Alignof(PRL_PARAM_DESC_T) == 0U);
+    assert((uintptr_t)ctx->data % (is_case("align1") ? 1U : 64U) == 0U);
+    assert((uintptr_t)ctx->descs >= (uintptr_t)ctx + sizeof(*ctx));
+    assert((uintptr_t)ctx->data >= (uintptr_t)&ctx->descs[2]);
+    assert(ctx->descs[0].offset == 4U && ctx->descs[0].info.size == 4U);
+    assert(ctx->descs[0].info.flags == 0x0180U);
+    assert(ctx->descs[1].offset == 0U && ctx->descs[1].info.size == 2U);
+    assert(ctx->descs[1].info.flags == 0x0001U);
+    assert(ctx->descs[0].info.updated_at == 0U);
+    assert(ctx->descs[1].info.updated_at == 0U);
+    const size_t data_len = is_case("large") ? 40000U : 8U;
+    assert((uintptr_t)ctx->data + data_len == (uintptr_t)ctx + region_bytes);
+    for (size_t i = 0U; i < data_len; ++i) {
+        assert(ctx->data[i] == (uint8_t)(i % 251U));
+    }
+    if (is_case("env") || (is_case("retry") && (env_calls == 1U))) {
+        return 0;
+    }
+    published = value;
+    return 1;
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc == 2);
+    scenario = argv[1];
+    const uint32_t crc = prl_crc32_update(0U, "1234", 4U);
+    assert(prl_crc32_update(crc, "56789", 5U) == UINT32_C(0xCBF43926));
+
+    const PRL_MGR_STATUS_T rc = prl_mgr_params_init();
+    if (is_case("retry")) {
+        /* Ошибка публикации оставляет менеджер в состоянии до загрузки. */
+        assert(rc == PRL_MGR_ERR_ENV && allocation == NULL && published == NULL);
+        assert(prl_mgr_params_init() == PRL_MGR_OK);
+        assert(published != NULL && published == allocation);
+        assert(alloc_calls == 2U && env_calls == 2U && free_calls == 1U);
+        free(allocation);
+        return 0;
+    }
+    if (is_case("missing")) {
+        assert(rc == PRL_MGR_ERR_OPEN);
+    } else if (is_case("header_eof")) {
+        assert(rc == PRL_MGR_ERR_TRUNCATED);
+    } else if (strncmp(scenario, "bad_", 4U) == 0) {
+        assert(rc == PRL_MGR_ERR_IMAGE && alloc_calls == 0U);
+    } else if (is_case("nomem") || is_case("misaligned")) {
+        assert(rc == PRL_MGR_ERR_MEMORY);
+    } else if (is_case("io")) {
+        assert(rc == PRL_MGR_ERR_READ);
+    } else if (is_case("eof")) {
+        assert(rc == PRL_MGR_ERR_TRUNCATED);
+    } else if (is_case("env")) {
+        assert(rc == PRL_MGR_ERR_ENV);
+    } else if (strncmp(scenario, "crc_", 4U) == 0) {
+        assert(rc == PRL_MGR_ERR_CRC);
+    } else {
+        assert(rc == (is_case("close") ? PRL_MGR_LOADED_CLOSE_ERROR : PRL_MGR_OK));
+        assert(published != NULL && published == allocation);
+        assert(prl_mgr_params_init() == PRL_MGR_ALREADY_LOADED);
+        assert(alloc_calls == 1U && env_calls == 1U && free_calls == 0U);
+        free(allocation); /* Конец тестового процесса, потребителей нет. */
+        return 0;
+    }
+
+    /* Ошибка до публикации не оставляет ссылок или утечек памяти. */
+    assert(allocation == NULL && published == NULL);
+    assert(env_calls == (is_case("env") ? 1U : 0U));
+    assert(free_calls == (is_case("nomem") ? 0U : alloc_calls));
+    return 0;
+}
