@@ -3,7 +3,6 @@
 #include "params-lib-manager-internal.h"
 #include "params-lib-param-image.h"
 #include "params-lib-internal.h"
-#include "prl-memory.h"
 
 #include <ose.h>
 #include <stdbool.h>
@@ -181,12 +180,17 @@ PRL_MGR_STATUS_T prl_mgr_load_params_bin(CRC_READER_T *reader)
     }
 
     /* Единственная аллокация. Проверяем базу до первого типизированного доступа. */
-    void *region = NULL;
-    if (!prl_shared_alloc(total_size, alignment, &region) || (region == NULL)) {
+    mm_status_t mm_status = 0;
+    const OSADDRESS addr = ose_mmap(PRL_PARAMS_REGION, (OSADDRESS)0, total_size,
+                                    PRL_PARAMS_ACCESS, PRL_PARAMS_OPTIONS, &mm_status);
+    if ((mm_status != 0) || (addr == (OSADDRESS)0)) {
         return PRL_MGR_ERR_MEMORY;
     }
+
+    /* У mmap нет аргумента alignment. Освобождаем по исходному адресу. */
+    void *region = (void *)(uintptr_t)addr;
     if (((uintptr_t)region % alignment) != 0U) {
-        return prl_shared_free(region) ? PRL_MGR_ERR_MEMORY : PRL_MGR_ERR_FREE;
+        return (ose_mm_free(addr) == 0) ? PRL_MGR_ERR_MEMORY : PRL_MGR_ERR_FREE;
     }
 
     /* ctx расположен по адресу региона. В ENV передаётся сам ctx, не &ctx. */
@@ -207,7 +211,7 @@ PRL_MGR_STATUS_T prl_mgr_load_params_bin(CRC_READER_T *reader)
 
     /* При успехе время жизни региона больше времени жизни загрузчика.
      * Если публикация не удалась, SDK должен оставить ENV без изменений. */
-    if ((status != PRL_MGR_OK) && !prl_shared_free(region)) {
+    if ((status != PRL_MGR_OK) && (ose_mm_free(addr) != 0)) {
         /* Ошибка отката имеет приоритет над исходной ошибкой. */
         return PRL_MGR_ERR_FREE;
     }

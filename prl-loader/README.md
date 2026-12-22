@@ -4,8 +4,8 @@
 Весь путь от заголовка до ENV виден в [prl_mgr_load_params_bin()](src/params-lib-manager-param.c).
 Здесь реализована только начальная загрузка параметров. Восстановление из NVM остаётся отдельной операцией.
 
-**Для переноса на OSE замените две заглушки в [port/ose-memory.c](port/ose-memory.c).**
-До замены выделение всегда возвращает NULL. Это позволяет собрать модуль, но исключает публикацию локальной памяти вместо общей.
+Загрузчик вызывает `ose_mmap` и `ose_mm_free` напрямую. Настройки региона задаёт сборка платы.
+
 
 ## Последовательный POSIX-ридер
 
@@ -41,13 +41,12 @@
 | [src/params-lib-manager-internal.h](src/params-lib-manager-internal.h) | Внутренние объявления загрузчиков для менеджера. |
 | [src/params-lib-manager-param.c](src/params-lib-manager-param.c) | Формат params, расчёт RAM, преобразование дескрипторов, проверка CRC и публикация. Позже рядом можно добавить arrays.c и consts.c. |
 | [../crc-reader/src/crc-reader.c](../crc-reader/src/crc-reader.c) | Короткие чтения, EINTR, EOF, текущая позиция и накопление CRC. |
-| [port/ose-memory.c](port/ose-memory.c) | Единственная пара функций выделения и освобождения региона. |
 | [tools/patch_crc.py](tools/patch_crc.py) | Финализация образа после objcopy. |
 
 ## Интеграция в проект
 
 1. Подключите каталоги с настоящими `params-lib-param-image.h`, `params-lib-param-types.h`, `params-lib-internal.h` и `ose.h`. Каталог `tests/fixture` нужен только для Linux.
-2. В `prl_shared_alloc` вставьте существующий вызов `ose_mmap`, при успехе запишите адрес в *base и верните true, при ошибке запишите NULL и верните false. В `prl_shared_free` вставьте парный `ose_mm_free`. Возвращайте true только при успешном освобождении. При сбое отката PRL_MGR_ERR_FREE заменяет исходный статус, регион может остаться выделенным. До повторного запуска проверьте состояние памяти. Проверьте права доступа, видимость записей и одинаковые виртуальные адреса во всех модулях.
+2. Задайте PRL_PARAMS_REGION (имя логической области), PRL_PARAMS_ACCESS (права) и PRL_PARAMS_OPTIONS (опции) по конфигурации платы. В примере ниже переменные BOARD_* задаёт проект. Запрошен автоматический выбор адреса (0). Проверьте доступность региона по одному адресу во всех модулях. Предполагается нулевой статус успеха. При отказе освобождения PRL_MGR_ERR_FREE имеет приоритет над исходной ошибкой.
 3. Проверьте имя заголовка SDK и контракт `set_envp(0, PRL_PARAMS_CTX_ENV_NAME, ctx)`. Принято, что ненулевой OSBOOLEAN означает успех, а при отказе ENV не содержит новый указатель. При другом контракте измените ветку публикации **до** проверки на устройстве.
 4. Укажите путь `PRL_PARAMS_PATH` (по умолчанию `"params.bin"`).
 5. Вызовите `prl_mgr_params_init()` из одного диспетчера при старте с пустым ENV. Если нужен restore, запустите потребителей только после него. Повторный запуск диспетчера с оставшимся старым ENV и горячая замена базы здесь не реализованы.
@@ -62,13 +61,17 @@ target_link_libraries(params_lib PRIVATE crc-reader)
 target_sources(params_lib PRIVATE
     ${PRL_LOADER}/src/params-lib-manager.c
     ${PRL_LOADER}/src/params-lib-manager-param.c
-    ${PRL_LOADER}/port/ose-memory.c
 )
 target_include_directories(params_lib
     PUBLIC  ${PRL_LOADER}/include
     PRIVATE ${PRL_LOADER}/src
 )
 target_compile_features(params_lib PRIVATE c_std_17)
+target_compile_definitions(params_lib PRIVATE
+    PRL_PARAMS_REGION=\"${BOARD_REGION_NAME}\"
+    PRL_PARAMS_ACCESS=${BOARD_REGION_ACCESS}
+    PRL_PARAMS_OPTIONS=${BOARD_REGION_OPTIONS}
+)
 target_compile_definitions(params_lib PRIVATE PRL_PARAMS_PATH=\"/cfg/params.bin\")
 ```
 

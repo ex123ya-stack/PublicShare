@@ -2,7 +2,6 @@
  * работают с файлом, который независимо от C-кода сформировал Python. */
 #include "params-lib-manager.h"
 #include "params-lib-internal.h"
-#include "prl-memory.h"
 #include <ose.h>
 
 #include <assert.h>
@@ -67,31 +66,30 @@ int __wrap_close(int fd)
     return rc;
 }
 
-bool prl_shared_alloc(size_t size, size_t alignment, void **base)
+OSADDRESS ose_mmap(const char *name, OSADDRESS addr, size_t size,
+                   U32 access, U32 options, mm_status_t *status)
 {
     ++alloc_calls;
-    assert(allocation == NULL);
-    if (is_case("nomem")) {
-        *base = NULL;
-        return false;
+    assert(allocation == NULL && addr == 0U);
+    assert(strcmp(name, PRL_PARAMS_REGION) == 0);
+    assert(access == PRL_PARAMS_ACCESS && options == PRL_PARAMS_OPTIONS);
+    *status = is_case("nomem") ? 1 : 0;
+    if (*status != 0 || is_case("zero_addr")) {
+        return 0U;
     }
 
-    /* На хосте имитируем контракт общего региона. Размер не обязан быть
-     * кратным выравниванию. Это не реализация общей памяти OSE. */
-    const size_t a = alignment < sizeof(void *) ? sizeof(void *) : alignment;
+    assert(posix_memalign(&allocation, 64U, size) == 0);
     region_bytes = size;
-    assert(posix_memalign(&allocation, a, size) == 0);
     memset(allocation, 0xA5, size);
     if (is_case("misaligned") || is_case("free_align")) {
-        *base = (unsigned char *)allocation + 1U;
-        return true;
+        return (OSADDRESS)allocation + 1U;
     }
-    *base = allocation;
-    return true;
+    return (OSADDRESS)allocation;
 }
 
-bool prl_shared_free(void *base)
+mm_status_t ose_mm_free(OSADDRESS addr)
 {
+    void *base = (void *)addr;
     assert(published == NULL);
     assert(allocation != NULL);
     if (is_case("misaligned") || is_case("free_align")) {
@@ -101,11 +99,11 @@ bool prl_shared_free(void *base)
     }
     ++free_calls;
     if (is_case("free_align") || is_case("free_env")) {
-        return false;
+        return 1;
     }
     free(allocation);
     allocation = NULL;
-    return true;
+    return 0;
 }
 
 OSBOOLEAN set_envp(int pid, const char *name, void *value)
@@ -171,7 +169,7 @@ int main(int argc, char **argv)
         assert(env_calls == (is_case("free_env") ? 1U : 0U));
         free(allocation); /* Убираем имитацию утечки после проверки. */
         return 0;
-    } else if (is_case("nomem") || is_case("misaligned")) {
+    } else if (is_case("zero_addr") || is_case("nomem") || is_case("misaligned")) {
         assert(rc == PRL_MGR_ERR_MEMORY);
     } else if (is_case("io")) {
         assert(rc == PRL_MGR_ERR_READ);
@@ -193,6 +191,6 @@ int main(int argc, char **argv)
     /* Ошибка до публикации не оставляет ссылок или утечек памяти. */
     assert(allocation == NULL && published == NULL);
     assert(env_calls == (is_case("env") ? 1U : 0U));
-    assert(free_calls == (is_case("nomem") ? 0U : alloc_calls));
+    assert(free_calls == ((is_case("nomem") || is_case("zero_addr")) ? 0U : alloc_calls));
     return 0;
 }

@@ -20,10 +20,9 @@ test:
 	$(PYTHON) tests/run.py build/test-loader
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(HOST) -DCRC_READER_OSE $(LOADER) tests/test_loader.c $(WRAP) -lz -o build/test-loader-ose
 	$(PYTHON) tests/run.py build/test-loader-ose
-	$(CC) $(CPPFLAGS) $(CFLAGS) -c port/ose-memory.c -o build/ose-memory.o
 
 sanitize: CFLAGS += -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -no-pie
 sanitize: test
 
 clean:
-	rm -f build/test-loader build/test-reader build/test-loader-ose build/test-reader-ose build/ose-memory.o
+	rm -f build/test-loader build/test-reader build/test-loader-ose build/test-reader-ose
