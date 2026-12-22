@@ -4,13 +4,13 @@
 
 [Новый заголовок](include/params-lib-param-image.h) занимает 24 байта. Формат `IHH4I` в порядке байтов целевой платформы. Размер файла даёт fstat. CRC-32 включает весь файл кроме байтов 20–23. Старый образ с 32-байтным заголовком несовместим, пересоберите его. Сигнатура осталась прежней.
 
-[params.bin](params.bin) — демонстрационный big-endian образ с двумя параметрами. Для сборки примера укажите целевые CC и OBJCOPY и выберите порядок байтов. Скрипт записывает CRC, преобразования порядка байтов нет.
+Образ формируется из `.prl` актуальным [генератором](GENERATOR.md).
 
 ```sh
-"$CC" -std=c17 -Iinclude -c tools/example-image.c -o example.o
-"$OBJCOPY" -O binary -j .prl_image example.o params.raw
-python3 tools/patch_crc.py params.raw params.bin --endian big
+make -f generator.mk all
 ```
+
+Для целевой платформы задайте CC, CFLAGS, OBJCOPY, READELF и ENDIAN. Результат: `build/gen/params/params-<endian>.bin`.
 
 ## Интеграция
 
@@ -22,4 +22,4 @@ FILE_ERR означает ошибку доступа или чтения, FMT_E
 
 ## Проверка на Linux
 
-Запустите `make test` и `make sanitize`. Требуются GCC, GNU ld, zlib и Python 3. Тесты сверяют приложенный образ с эталоном big-endian, а загрузчик запускают на образах в порядке байтов хоста с моделью OSE.
+Запустите `make test` и `make sanitize`. Требуются GCC, GNU ld, zlib и Python 3. Тесты самостоятельно формируют эталонные образы, проверяют CRC в обоих порядках байтов и запускают загрузчик с моделью OSE. Для проверки генератора и полной цепочки сборки выполните `make -f generator.mk check`.

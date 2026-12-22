@@ -1,6 +1,6 @@
 # Генератор параметров PRL
 
-Из каталога params_new выполните `make -f generator.mk check`. Нужны Python 3.9+, GNU Make 4.3+, GCC или Clang, GNU binutils и zlib для модели OSE. Цель check запускается на хосте. Сборка не меняет демонстрационный params.bin в корне.
+Из каталога params_new выполните `make -f generator.mk check`. Нужны Python 3.9+, GNU Make 4.3+, GCC или Clang, GNU binutils и zlib для модели OSE. Цель check запускается на хосте.
 
 Для генерации только исходников выполните
 

@@ -84,7 +84,6 @@ def cases():
 
 def main():
     binary = Path(sys.argv[1]).resolve()
-    assert (ROOT / "params.bin").read_bytes() == image("big")
     with tempfile.TemporaryDirectory() as work:
         path = Path(work) / "params.bin"
         for number, (name, content) in enumerate(cases(), 1):
