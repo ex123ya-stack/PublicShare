@@ -1,0 +1,8 @@
+INCLUDE("nav-types.h")
+DEPENDS("../limits.prl")
+IMPORT("../common.prl")
+REG_PARAM(NAV_CONFIG, NAV_CONFIG_T, CRITICAL, {
+    .timeout = PRL_CONST_DEFAULT(TIMEOUT),
+    .limits = {-10, 20}
+})
+REG_ARRAY(HISTORY, uint32_t, 16, {0})
