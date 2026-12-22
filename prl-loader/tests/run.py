@@ -57,7 +57,7 @@ def cases():
     for name, index, value in (("magic", 0, 0), ("count", 3, 65536),
                                ("offset", 2, 0xFFFFFFFF), ("overlap", 4, 40),
                                ("length", 5, 0xFFFFFFFF), ("alignment", 6, 3),
-                               ("zero", 6, 0), ("budget", 1, 0xFFFFFFFF)):
+                               ("zero", 6, 0), ("total_size", 1, 0xFFFFFFFF)):
         buf = bytearray(valid)
         buf[index * 4:index * 4 + 4] = value.to_bytes(4, sys.byteorder)
         yield "bad_" + name, buf
