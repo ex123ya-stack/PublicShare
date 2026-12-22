@@ -53,6 +53,44 @@ class TestRegistry(unittest.TestCase):
         self.assertNotIn('some.h', files['prl-param-types.h'])
         self.assertIn('PRL_PARAM_ID_OF_X = 0', files['prl-param-ids.h'])
 
+    def test_nested(self):
+        params = self.parse('''/** doc */
+            REG_PARAM(CFG, CONFIG_T, FLAGS(A, B), {
+                .p = (P){.x = F(1,2), .y = 3},
+                .a = {[1] = 4, [2] = 5,}, // ] } ,
+                .n = sizeof(int[2][3]),
+            }); REG_PARAM(OK, int, 0, (1, 2))''')
+        self.assertIn('F(1,2)', params['CFG'][3])
+        self.assertEqual(params['OK'][3], '(1, 2)')
+
+    def test_escapes(self):
+        value = r'''{u8"// , ) /*" "\x4A\012\u0410", L'\'', '\\', u"  ", U'('}'''
+        self.assertEqual(self.parse(f'REG_PARAM(X,T,0,{value})')['X'][3], value)
+
+    def test_comments(self):
+        text = 'REG_PARAM/**/(X, unsigned/**/int, 0, 1 +/**/+ 2)'
+        self.assertEqual(self.parse(text)['X'][1:], ('unsigned int', '0', '1 + + 2'))
+
+    def test_crlf_and_bom(self):
+        self.root.write_bytes(b'\xef\xbb\xbfREG_PARAM(X,T,0,"a\\\r\nb")\r\n')
+        self.reg.visit(self.root)
+        self.assertEqual(self.reg.params['X'][3], '"ab"')
+
+    def test_c17_spelling(self):
+        value = self.parse('REG_PA??/\nRAM(X,T,0,<% <:1:> = 1, 2 %>)')['X'][3]
+        self.assertEqual(value, '<% <:1:> = 1, 2 %>')
+
+    def test_line_number(self):
+        with self.assertRaisesRegex(ValueError, 'system.prl:4:'):
+            self.parse('REG_PA\\\nRAM(X,T,0,1)\n/* x\n */ BAD()')
+
+    def test_bad_lexemes(self):
+        for arg in ['"bad', "'bad", '"line\nbreak"', '{1,2', 'f(2]', '0,1',
+                    '[2}', '/*', '#if 1', '']:
+            with self.subTest(arg=arg), self.assertRaises(ValueError):
+                self.root.write_text(f'REG_PARAM(X,T,0,{arg})')
+                Registry().visit(self.root)
+
     def test_invalid(self):
         for text in ['REG_PARAM(A,int,0,1)' * 2, 'REG_PARAM(X,T,0,F(1,2)',
                      'REG_PARAM(X,int,0)', 'INVALID()', '/*', 'REG_PARAM(X,T,,0)',

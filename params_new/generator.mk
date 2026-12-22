@@ -9,7 +9,7 @@ ENDIAN ?= $(shell $(PYTHON) -c 'import sys; print(sys.byteorder)')
 all: $(OUT)/params-$(ENDIAN).bin
 
 $(GEN) $(SRC) &: tools/generate.py example/system.prl
-	$(PYTHON) tools/generate.py --cc "$(CC)" --input example/system.prl --output $(OUT)
+	$(PYTHON) tools/generate.py --input example/system.prl --output $(OUT)
 
 $(OUT)/image.o: $(SRC) $(GEN)
 	$(CC) $(CFLAGS) -std=c17 -Iinclude -Werror -MMD -MP -MF $(OUT)/image.d -c $(SRC) -o $@

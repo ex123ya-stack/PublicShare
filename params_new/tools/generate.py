@@ -1,64 +1,93 @@
 #!/usr/bin/env python3
-"""PRL PARAM registrations -> C17. The C preprocessor splits and quotes arguments."""
+"""PRL declarations to C17. No compiler is needed for generation."""
 import argparse
-import json
+from bisect import bisect_right
 import os
 from pathlib import Path
 import re
-import shlex
-import subprocess
 import tempfile
 
-# Stringification keeps type, flags and initializer tokens for the C compiler.
-# Only parentheses group macro arguments. The variadic tail captures brace lists.
-PRELUDE = r'''
-#define IMPORT(p) PRL_RECORD ["IMPORT",__LINE__,#p]
-#define INCLUDE(p) PRL_RECORD ["INCLUDE",__LINE__,#p]
-#define DEPENDS(p) PRL_RECORD ["DEPENDS",__LINE__,#p]
-#define REG_PARAM(k,t,f,...) PRL_RECORD ["REG_PARAM",__LINE__,#k,#t,#f,#__VA_ARGS__]
-'''
+ARITY = {'IMPORT': 1, 'INCLUDE': 1, 'DEPENDS': 1, 'REG_PARAM': 4}
+PAIRS = {'(': ')', '[': ']', '{': '}'}
+DIGRAPHS = {'<:': '[', ':>': ']', '<%': '{', '%>': '}', '%:': '#'}
+TRIGRAPHS = dict(zip("=/'()!<>-", "#\\^[]|{}~"))
+
+# Match literals before punctuation. An unmatched quote or /* falls through
+# to a dedicated error below. Keep C escapes intact, including \x and \u.
+TOKEN = re.compile(
+    r'''//[^\n]*|/\*.*?\*/|/\*|"(?:\\[^\n]|[^"\\\n])*"|'(?:\\[^\n]|[^'\\\n])*'|'''
+    r'[ \t\n\v\f]+|[a-zA-Z_][a-zA-Z_0-9]*|<<|>>|<=|>=|<:|:>|<%|%>|%:|.',
+    re.DOTALL)
 
 
-def directives(path, cc):
-    source = PRELUDE + '#line 1 ' + json.dumps(str(path), ensure_ascii=False) + '\n'
-    source += path.read_text(encoding='utf-8-sig') + '\n'
-    cmd = shlex.split(cc) + ['-E', '-P', '-x', 'c', '-std=c17', '-Werror', '-nostdinc', '-']
-    proc = subprocess.run(cmd, input=source, cwd=path.parent, encoding='utf-8',
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if proc.returncode:
-        raise ValueError(proc.stderr.strip())
+def tokens(path):
+    # C17 translation order matters even inside comments and literals.
+    text = path.read_text(encoding='utf-8-sig')
+    if '\0' in text:
+        raise ValueError(f'{path}: NUL in source')
+    text = re.sub(r"\?\?([=/'()!<>-])", lambda m: TRIGRAPHS[m[1]], text)
+    starts, parts = [], []
+    offset = 0
+    for line in text.split('\n'):
+        starts.append(offset)
+        part = line[:-1] if line.endswith('\\') else line + '\n'
+        parts.append(part)
+        offset += len(part)
+    if text.endswith('\\'):
+        raise ValueError(f'{path}:{len(parts)}: dangling backslash')
 
-    # Decode the records, never split C text on commas or newlines.
-    decoder = json.JSONDecoder()
-    text = proc.stdout
-    pos = 0
-    while pos < len(text):
-        if text[pos].isspace() or text[pos] == ';':
-            pos += 1
+    for match in TOKEN.finditer(''.join(parts)):
+        token = match.group()
+        line = bisect_right(starts, match.start())
+        if token in ('"', "'", '/*'):
+            raise ValueError(f'{path}:{line}: unterminated {token}')
+        if token.startswith(('//', '/*')) or token[0] in ' \t\n\v\f':
+            token = ' '
+        yield line, token
+
+
+def directives(path):
+    """Only commas at the outer PRL call level separate arguments."""
+    stream = iter(tokens(path))
+    for line, name in stream:
+        if name in (' ', ';'):
             continue
-        if not text.startswith("PRL_RECORD", pos):
-            raise ValueError(f'{path}: unexpected input: {text[pos:pos+60]!r}')
-        pos += len("PRL_RECORD")
-        while pos < len(text) and text[pos].isspace():
-            pos += 1
-        try:
-            record, pos = decoder.raw_decode(text, pos)
-        except ValueError:
-            raise ValueError(f'{path}: unexpected input: {text[pos:pos+60]!r}') from None
-        if not isinstance(record, list) or len(record) < 3:
-            raise ValueError(f'{path}: invalid directive')
-        op, line, *args = record
         loc = f'{path}:{line}'
-        if op not in ('IMPORT', 'INCLUDE', 'DEPENDS', 'REG_PARAM'):
-            raise ValueError(f'{loc}: unsupported directive {op}')
-        if len(args) != (4 if op == 'REG_PARAM' else 1) or not all(isinstance(a, str) and a for a in args):
-            raise ValueError(f'{loc}: {op} requires nonempty arguments')
-        yield loc, op, args
+        if name not in ARITY:
+            raise ValueError(f'{loc}: unknown directive {name!r}')
+        if next((t for _, t in stream if t != ' '), None) != '(':
+            raise ValueError(f'{loc}: expected ( after {name}')
+
+        stack, args, buf = [')'], [], []
+        for n, token in stream:
+            symbol = DIGRAPHS.get(token, token)
+            if symbol == '#':
+                raise ValueError(f'{path}:{n}: preprocessor directives are not supported')
+            if len(stack) == 1 and symbol in (',', ')'):
+                arg = ''.join(buf).strip(' ')
+                if not arg:
+                    raise ValueError(f'{path}:{n}: empty argument in {name}')
+                args.append(arg)
+                buf.clear()
+                if symbol == ')':
+                    break
+                continue
+            if symbol in PAIRS:
+                stack.append(PAIRS[symbol])
+            elif symbol in (')', ']', '}'):
+                if symbol != stack[-1]:
+                    raise ValueError(f'{path}:{n}: expected {stack[-1]}, got {token}')
+                stack.pop()
+            buf.append(token)
+        else:
+            raise ValueError(f'{loc}: unfinished {name}, expected {stack[-1]}')
+        if len(args) != ARITY[name]:
+            raise ValueError(f'{loc}: {name} expects {ARITY[name]} arguments, got {len(args)}')
+        yield loc, name, args
 
 
 class Registry:
-    def __init__(self, cc='cc'):
-        self.cc = cc
+    def __init__(self):
         self.files = {}
         self.active = []
         self.headers = {'INCLUDE': {}, 'DEPENDS': {}}
@@ -72,7 +101,7 @@ class Registry:
             return
         self.files[path] = None
         self.active.append(path)
-        for loc, op, args in directives(path, self.cc):
+        for loc, op, args in directives(path):
             if op == 'REG_PARAM':
                 key, typ, flags, default = args
                 if not re.fullmatch('[A-Za-z_][A-Za-z_0-9]*', key):
@@ -172,10 +201,9 @@ def main():
     parser.add_argument('--input', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--depfile', type=Path)
-    parser.add_argument('--cc', default=os.environ.get('CC', 'cc'))
     opt = parser.parse_args()
     try:
-        reg = Registry(opt.cc)
+        reg = Registry()
         reg.visit(opt.input)
         out = opt.output.resolve()
         outputs = {out / name: data for name, data in render(reg, out)}
