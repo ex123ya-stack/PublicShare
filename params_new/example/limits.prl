@@ -1,3 +1,0 @@
-REG_CONST(TIMEOUT, uint32_t, 1500U)
-// DEPENDS does not register this key.
-REG_PARAM(UNUSED, uint32_t, 0, 0)

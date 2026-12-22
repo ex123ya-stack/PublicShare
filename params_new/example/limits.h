@@ -1,0 +1,4 @@
+#ifndef EXAMPLE_LIMITS_H
+#define EXAMPLE_LIMITS_H
+#define NAV_TIMEOUT_MS 1500U
+#endif

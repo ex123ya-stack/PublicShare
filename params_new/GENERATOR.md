@@ -1,49 +1,75 @@
-# Генератор PRL
+# Генератор параметров PRL
 
-Из каталога params_new на Linux с Python 3.9+, GNU Make 4.3+, GCC, binutils и zlib
+Из каталога params_new выполните `make -f generator.mk check`. Нужны Python 3.9+, GNU Make 4.3+, GCC или Clang, GNU binutils и zlib для модели OSE. Цель check запускается на хосте. Сборка не меняет демонстрационный params.bin в корне.
 
-```sh
-make -f generator.mk check
-```
-
-Команда проверяет парсер и загружает результат через менеджер с имитацией OSE. Для отдельного запуска генератора без компиляции
+Для генерации только исходников выполните
 
 ```sh
-python3 tools/generate.py --input example/system.prl --output build/gen
+python3 tools/generate.py --input example/system.prl --output build/gen/params --cc cc
 ```
 
-Результат в build/gen — prl-generated.h, prl-image.c и prl.d. Сборка Make добавляет image.o и params-little.bin или params-big.bin в зависимости от порядка байтов. Для другой платформы задайте CC, CFLAGS, OBJCOPY и ENDIAN явно и используйте чистый каталог сборки. ENDIAN задаёт способ записи CRC. Представление данных формирует компилятор.
+## Четыре директивы
 
-## Директивы
+```c
+IMPORT("../common.prl")
+INCLUDE("nav-types.h")
+DEPENDS("../limits.h")
 
-- IMPORT("file.prl") обходит регистрации в точке импорта в глубину. Повторный путь учитывается один раз. Циклы запрещены.
-- INCLUDE("file.h") подключает локальный заголовок. Все пути разрешаются от текущего файла PRL.
-- DEPENDS("limits.prl") делает доступными начальные значения REG_CONST через PRL_CONST_DEFAULT(KEY) в исходнике образа. Ключи зависимого файла не получают ID до явного IMPORT. Значения доступны во всём исходнике образа.
-- REG_PARAM(KEY, type, flags, initializer) создаёт параметр. Для массивного типа используйте typedef в заголовке.
-- REG_CONST(KEY, type, value) требует тип размером 4 байта.
-- REG_ARRAY(KEY, element_type, count, initializer) описывает массив.
+REG_PARAM(NAV_CONFIG, NAV_CONFIG_T, CRITICAL, {
+    .timeout = NAV_TIMEOUT_MS,
+    .limits = {-10, 20}
+})
+```
 
-В каждой группе ID начинаются с нуля в порядке обхода. Изменение состава или порядка регистраций может сдвинуть ID. Пересобирайте все потребители совместно. Для доступа используйте PRL_PARAM_ID(GAIN) и PRL_TYPE_OF(GAIN).
+- IMPORT обходит .prl в точке вызова. Повторный путь учитывается один раз, цикл вызывает ошибку. Порядок обхода задаёт номера с нуля. После изменения состава пересоберите все модули.
+- INCLUDE добавляет заголовок типов в prl-param-types.h.
+- DEPENDS добавляет C-заголовок в prl-param-defaults.h. Здесь доступны типы и определения для начальных значений и флагов.
+- REG_PARAM принимает ключ, тип, флаги, инициализатор. Для массивов используйте typedef. REG_ARRAY и REG_CONST вызывают ошибку.
 
-Секция .prl_params соответствует заголовку из include/params-lib-param-image.h. Секции .prl_arrays и .prl_consts содержат только исходные значения без заголовков. Образы этих подсистем ещё не определены.
+Пути разрешаются от текущего файла. Используйте доверенные входные файлы. Препроцессор C17 разбирает каждый .prl отдельно. Регистрационные макросы переводят аргументы в строки через #. Поэтому текст C-выражений раскрывается при компиляции образа. Комментарии и пробельные символы нормализуются по правилам препроцессора. Скобки () защищают запятые в первых трёх аргументах. Вариативный хвост сохраняет инициализаторы с запятыми. Синтаксис самих выражений проверяет компилятор. Не используйте прямые #include или зависящие от окружения директивы внутри .prl, их зависимости не отслеживаются.
 
-Используйте доверенные исходники C17. Парсер передаёт выражения компилятору. Указатели и адресные инициализаторы недопустимы, автоматической проверки релокаций пока нет. Для проверки перед извлечением используйте readelf -r build/gen/image.o.
+## Результат в build/gen/params
 
-## CMake
+| Файл | Содержимое |
+|---|---|
+| prl-param-ids.h | PRL_PARAM_ID(key), PRL_PARAM_COUNT |
+| prl-param-types.h | PRL_TYPE_OF(key) |
+| prl-param-defaults.h | PRL_DEFAULT_OF(key), PRL_PARAM_FLAGS(key) |
+| prl-param-image.c | Единая структура в .prl_params |
+| prl.d | Зависимости от .prl, включая вложенные |
 
-Пример генерации для Makefiles с CMake 3.20+. Зависимости от заголовков отслеживает компилятор.
+```c
+#include "prl-param-ids.h"
+#include "prl-param-defaults.h"
+PRL_TYPE_OF(NAV_CONFIG) config = PRL_DEFAULT_OF(NAV_CONFIG);
+```
+
+Значение DEFAULT предназначено для инициализации. На старом prl-generated.h новый код не основан. Подключайте нужные заголовки отдельно.
+
+Для другой платформы задайте CC, CFLAGS, READELF, OBJCOPY и ENDIAN через Make и используйте чистый каталог сборки. Цель all проверяет секции релокаций .rel.prl_params и .rela.prl_params, извлекает образ через objcopy и записывает CRC. Проверка релокаций не исключает все указательные типы. Для образа допустимы только данные без адресов. ENDIAN задаёт способ записи CRC, порядок байтов значений определяет компилятор.
+
+## Пример CMake для этапа генерации (Makefiles, 3.20+)
 
 ```cmake
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(gen "${CMAKE_CURRENT_BINARY_DIR}/gen")
 set(script "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate.py")
 set(root "${CMAKE_CURRENT_SOURCE_DIR}/example/system.prl")
-add_custom_command(
-    OUTPUT "${gen}/prl-generated.h" "${gen}/prl-image.c"
-    COMMAND "${Python3_EXECUTABLE}" "${script}" --input "${root}" --output "${gen}"
+set(outputs "${gen}/prl-param-ids.h" "${gen}/prl-param-types.h"
+            "${gen}/prl-param-defaults.h" "${gen}/prl-param-image.c")
+add_custom_command(OUTPUT ${outputs}
+    COMMAND "${Python3_EXECUTABLE}" "${script}" --input "${root}"
+            --output "${gen}" --cc "${CMAKE_C_COMPILER}"
     DEPENDS "${script}" "${root}"
     DEPFILE "${gen}/prl.d"
     VERBATIM)
-add_library(prl_image OBJECT "${gen}/prl-image.c")
+add_custom_target(prl_generate DEPENDS ${outputs})
+add_library(prl_headers INTERFACE)
+add_dependencies(prl_headers prl_generate)
+target_include_directories(prl_headers INTERFACE "${gen}")
+add_library(prl_image OBJECT "${gen}/prl-param-image.c")
+target_link_libraries(prl_image PRIVATE prl_headers)
 target_include_directories(prl_image PRIVATE include)
 ```
+
+Подключите prl_headers ко всем потребителям. Заголовки C отслеживает компилятор. Для получения бинарника нужны последующие этапы из generator.mk.

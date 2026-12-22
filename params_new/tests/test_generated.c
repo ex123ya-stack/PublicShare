@@ -1,6 +1,7 @@
 #include "params-lib-manager.h"
 #include "params-lib-internal.h"
-#include "prl-generated.h"
+#include "prl-param-ids.h"
+#include "prl-param-defaults.h"
 #include <ose.h>
 #include <assert.h>
 #include <stdlib.h>
@@ -26,7 +27,8 @@ OSBOOLEAN set_envp(int pid, const char *name, void *ptr)
     assert(pid == 0 && !strcmp(name, PRL_PARAMS_CTX_ENV_NAME));
     PRL_PARAMS_CONTEXT_T *ctx = ptr;
     assert(ctx->desc_count == 2 && PRL_PARAM_COUNT == 2);
-    assert(PRL_ARRAY_COUNT == 1 && PRL_CONST_COUNT == 1);
+    PRL_TYPE_OF(NAV_CONFIG) initial = PRL_DEFAULT_OF(NAV_CONFIG);
+    assert(initial.timeout == 1500 && PRL_PARAM_FLAGS(NAV_CONFIG) == CRITICAL);
     PRL_TYPE_OF(NAV_CONFIG) config;
     PRL_PARAM_DESC_T d = ctx->descs[PRL_PARAM_ID(NAV_CONFIG)];
     assert(d.info.size == sizeof(config) && d.info.flags == CRITICAL);
