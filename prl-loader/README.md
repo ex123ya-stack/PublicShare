@@ -9,14 +9,14 @@
 
 ## Последовательный POSIX-ридер
 
-[Интерфейс](src/params-lib-reader.h) и [реализация](src/params-lib-reader.c) независимы от менеджера.
+[Интерфейс](../crc-reader/include/crc-reader.h) и [реализация](../crc-reader/src/crc-reader.c) независимы от менеджера.
 Для использования отдельно достаточно этих двух файлов. На Linux линкуйте с zlib (`-lz`).
-Для Enea OSE задайте `PRL_READER_OSE` и подключите SDK. В этом режиме нужны
+Для Enea OSE задайте `CRC_READER_OSE` и подключите SDK. В этом режиме нужны
 `<ose_spi/checksum.h>`, `CRC32_INIT` и `ose_crc32()`, финальный XOR выполняется один раз.
 
-Создайте на стеке `PRL_READER_T reader = PRL_READER_INIT;` и вызовите
-`prl_reader_open(&reader, path)`. После успешного открытия всегда вызывайте
-`prl_reader_close(&reader)`, в том числе при отказе загрузчика. Пример в [тесте ридера](tests/test_reader.c).
+Создайте на стеке `CRC_READER_T reader = CRC_READER_INIT;` и вызовите
+`crc_reader_open(&reader, path)`. После успешного открытия всегда вызывайте
+`crc_reader_close(&reader)`, в том числе при отказе загрузчика. Пример в [тесте ридера](../crc-reader/tests/test_reader.c).
 
 | Функция | Эффект |
 | --- | --- |
@@ -27,7 +27,7 @@
 | `finish` | Дочитывает хвост через skip, выдаёт CRC. Повторный вызов не читает файл. |
 | `close` | Закрывает fd и сбрасывает состояние, не выполняя finish. |
 
-Имена функций имеют префикс `prl_reader_`. Все функции возвращают PRL_READER_STATUS_T: PRL_READER_OK или собственный код ошибки. errno используется только внутри для EINTR. ERR_SIZE означает выход запроса за границу файла или непредставимый размер файла, ERR_EOF — неожиданный конец при read. Исходный errno наружу не передаётся.
+Имена функций имеют префикс `crc_reader_`. Все функции возвращают CRC_READER_STATUS_T: CRC_READER_OK или собственный код ошибки. errno используется только внутри для EINTR. ERR_SIZE означает выход запроса за границу файла или непредставимый размер файла, ERR_EOF — неожиданный конец при read. Исходный errno наружу не передаётся.
 В случае сбоя чтения буфер может содержать часть данных. После сбоя закройте reader.
 Не копируйте открытый reader и не меняйте fd вручную. Позиционирования нет.
 Перед finish загрузчик сам обязан обработать обе секции: CRC охватывает и пропущенные байты.
@@ -40,7 +40,7 @@
 | [src/params-lib-manager.c](src/params-lib-manager.c) | Путь, открытие, передача reader загрузчику и закрытие. |
 | [src/params-lib-manager-internal.h](src/params-lib-manager-internal.h) | Внутренние объявления загрузчиков для менеджера. |
 | [src/params-lib-manager-param.c](src/params-lib-manager-param.c) | Формат params, расчёт RAM, преобразование дескрипторов, проверка CRC и публикация. Позже рядом можно добавить arrays.c и consts.c. |
-| [src/params-lib-reader.c](src/params-lib-reader.c) | Короткие чтения, EINTR, EOF, текущая позиция и накопление CRC. |
+| [../crc-reader/src/crc-reader.c](../crc-reader/src/crc-reader.c) | Короткие чтения, EINTR, EOF, текущая позиция и накопление CRC. |
 | [port/ose-memory.c](port/ose-memory.c) | Единственная пара функций выделения и освобождения региона. |
 | [tools/patch_crc.py](tools/patch_crc.py) | Финализация образа после objcopy. |
 
@@ -56,10 +56,12 @@
 
 ```cmake
 set(PRL_LOADER "${CMAKE_CURRENT_SOURCE_DIR}/prl-loader")
+set(CRC_READER_OSE ON)
+add_subdirectory(crc-reader)
+target_link_libraries(params_lib PRIVATE crc-reader)
 target_sources(params_lib PRIVATE
     ${PRL_LOADER}/src/params-lib-manager.c
     ${PRL_LOADER}/src/params-lib-manager-param.c
-    ${PRL_LOADER}/src/params-lib-reader.c
     ${PRL_LOADER}/port/ose-memory.c
 )
 target_include_directories(params_lib
@@ -67,7 +69,7 @@ target_include_directories(params_lib
     PRIVATE ${PRL_LOADER}/src
 )
 target_compile_features(params_lib PRIVATE c_std_17)
-target_compile_definitions(params_lib PRIVATE PRL_READER_OSE PRL_PARAMS_PATH=\"/cfg/params.bin\")
+target_compile_definitions(params_lib PRIVATE PRL_PARAMS_PATH=\"/cfg/params.bin\")
 ```
 
 ## От файла до общей памяти

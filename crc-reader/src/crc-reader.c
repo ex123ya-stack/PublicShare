@@ -1,4 +1,4 @@
-#include "params-lib-reader.h"
+#include "crc-reader.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -6,7 +6,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#ifdef PRL_READER_OSE
+#ifdef CRC_READER_OSE
 #include <ose_spi/checksum.h>
 #else
 #include <zlib.h>
@@ -14,13 +14,13 @@
 
 /* В OSE хранится промежуточный регистр, zlib возвращает уже инвертированный
  * результат. Разница касается только старта, обновления и финального XOR. */
-PRL_READER_STATUS_T prl_reader_open(PRL_READER_T *reader, const char *path)
+CRC_READER_STATUS_T crc_reader_open(CRC_READER_T *reader, const char *path)
 {
     if ((reader == NULL) || (path == NULL)) {
-        return PRL_READER_ERR_ARG;
+        return CRC_READER_ERR_ARG;
     }
-    if (reader->state != PRL_READER_CLOSED) {
-        return PRL_READER_ERR_STATE;
+    if (reader->state != CRC_READER_CLOSED) {
+        return CRC_READER_ERR_STATE;
     }
 
     int fd;
@@ -28,7 +28,7 @@ PRL_READER_STATUS_T prl_reader_open(PRL_READER_T *reader, const char *path)
         fd = open(path, O_RDONLY);
     } while ((fd < 0) && (errno == EINTR));
     if (fd < 0) {
-        return PRL_READER_ERR_OPEN;
+        return CRC_READER_ERR_OPEN;
     }
 
     /* Фиксируем границу до первого read. При отказе сохраняем первичную
@@ -39,15 +39,15 @@ PRL_READER_STATUS_T prl_reader_open(PRL_READER_T *reader, const char *path)
         rc = fstat(fd, &info);
     } while ((rc < 0) && (errno == EINTR));
 
-    PRL_READER_STATUS_T error = PRL_READER_OK;
+    CRC_READER_STATUS_T error = CRC_READER_OK;
     if (rc < 0) {
-        error = PRL_READER_ERR_STAT;
+        error = CRC_READER_ERR_STAT;
     } else if (!S_ISREG(info.st_mode)) {
-        error = PRL_READER_ERR_ARG;
+        error = CRC_READER_ERR_ARG;
     } else if ((uintmax_t)info.st_size > UINT32_MAX) {
-        error = PRL_READER_ERR_SIZE;
+        error = CRC_READER_ERR_SIZE;
     }
-    if (error != PRL_READER_OK) {
+    if (error != CRC_READER_OK) {
         (void)close(fd);
         return error;
     }
@@ -55,40 +55,40 @@ PRL_READER_STATUS_T prl_reader_open(PRL_READER_T *reader, const char *path)
     reader->fd = fd;
     reader->size = (uint32_t)info.st_size;
     reader->bytes_read = 0U;
-#ifdef PRL_READER_OSE
+#ifdef CRC_READER_OSE
     reader->crc = CRC32_INIT;
 #else
     reader->crc = 0U;
 #endif
-    reader->state = PRL_READER_OPEN;
-    return PRL_READER_OK;
+    reader->state = CRC_READER_OPEN;
+    return CRC_READER_OK;
 }
 
 /* Любая ошибка чтения запрещает выдачу итоговой CRC частичного образа. */
-static PRL_READER_STATUS_T check_request(PRL_READER_T *reader, size_t size)
+static CRC_READER_STATUS_T check_request(CRC_READER_T *reader, size_t size)
 {
     if (reader == NULL) {
-        return PRL_READER_ERR_ARG;
+        return CRC_READER_ERR_ARG;
     }
-    if (reader->state != PRL_READER_OPEN) {
-        return PRL_READER_ERR_STATE;
+    if (reader->state != CRC_READER_OPEN) {
+        return CRC_READER_ERR_STATE;
     }
     if (size > reader->size - reader->bytes_read) {
-        reader->state = PRL_READER_FAILED;
-        return PRL_READER_ERR_SIZE;
+        reader->state = CRC_READER_FAILED;
+        return CRC_READER_ERR_SIZE;
     }
-    return PRL_READER_OK;
+    return CRC_READER_OK;
 }
 
-static PRL_READER_STATUS_T read_exact(PRL_READER_T *reader, void *dst, size_t size, bool with_crc)
+static CRC_READER_STATUS_T read_exact(CRC_READER_T *reader, void *dst, size_t size, bool with_crc)
 {
-    const PRL_READER_STATUS_T error = check_request(reader, size);
-    if (error != PRL_READER_OK) {
+    const CRC_READER_STATUS_T error = check_request(reader, size);
+    if (error != CRC_READER_OK) {
         return error;
     }
     if ((dst == NULL) && (size != 0U)) {
-        reader->state = PRL_READER_FAILED;
-        return PRL_READER_ERR_ARG;
+        reader->state = CRC_READER_FAILED;
+        return CRC_READER_ERR_ARG;
     }
 
     unsigned char *bytes = dst;
@@ -103,13 +103,13 @@ static PRL_READER_STATUS_T read_exact(PRL_READER_T *reader, void *dst, size_t si
             continue;
         }
         if (n <= 0) {
-            reader->state = PRL_READER_FAILED;
-            return (n == 0) ? PRL_READER_ERR_EOF : PRL_READER_ERR_READ;
+            reader->state = CRC_READER_FAILED;
+            return (n == 0) ? CRC_READER_ERR_EOF : CRC_READER_ERR_READ;
         }
 
         /* Учитываем только полученные байты, включая короткие чтения. */
         if (with_crc) {
-#ifdef PRL_READER_OSE
+#ifdef CRC_READER_OSE
             reader->crc = ose_crc32(reader->crc, &bytes[done], (int)n);
 #else
             reader->crc = (uint32_t)crc32(reader->crc, &bytes[done], (uInt)n);
@@ -118,67 +118,67 @@ static PRL_READER_STATUS_T read_exact(PRL_READER_T *reader, void *dst, size_t si
         done += (size_t)n;
         reader->bytes_read += (uint32_t)n;
     }
-    return PRL_READER_OK;
+    return CRC_READER_OK;
 }
 
-PRL_READER_STATUS_T prl_reader_read(PRL_READER_T *reader, void *dst, size_t size)
+CRC_READER_STATUS_T crc_reader_read(CRC_READER_T *reader, void *dst, size_t size)
 {
     return read_exact(reader, dst, size, true);
 }
 
-PRL_READER_STATUS_T prl_reader_read_raw(PRL_READER_T *reader, void *dst, size_t size)
+CRC_READER_STATUS_T crc_reader_read_raw(CRC_READER_T *reader, void *dst, size_t size)
 {
     return read_exact(reader, dst, size, false);
 }
 
-PRL_READER_STATUS_T prl_reader_skip(PRL_READER_T *reader, size_t size)
+CRC_READER_STATUS_T crc_reader_skip(CRC_READER_T *reader, size_t size)
 {
     /* Проверяем весь запрос до первого чтения. Padding читаем через тот же
      * путь, что и полезные данные. Никаких операций позиционирования. */
-    PRL_READER_STATUS_T error = check_request(reader, size);
+    CRC_READER_STATUS_T error = check_request(reader, size);
     unsigned char scratch[256];
-    while ((error == PRL_READER_OK) && (size != 0U)) {
+    while ((error == CRC_READER_OK) && (size != 0U)) {
         const size_t chunk = (size > sizeof(scratch)) ? sizeof(scratch) : size;
-        error = prl_reader_read(reader, scratch, chunk);
+        error = crc_reader_read(reader, scratch, chunk);
         size -= chunk;
     }
     return error;
 }
 
-PRL_READER_STATUS_T prl_reader_finish(PRL_READER_T *reader, uint32_t *crc)
+CRC_READER_STATUS_T crc_reader_finish(CRC_READER_T *reader, uint32_t *crc)
 {
     if ((reader == NULL) || (crc == NULL)) {
-        return PRL_READER_ERR_ARG;
+        return CRC_READER_ERR_ARG;
     }
-    if (reader->state == PRL_READER_OPEN) {
-        const PRL_READER_STATUS_T error = prl_reader_skip(reader, reader->size - reader->bytes_read);
-        if (error != PRL_READER_OK) {
+    if (reader->state == CRC_READER_OPEN) {
+        const CRC_READER_STATUS_T error = crc_reader_skip(reader, reader->size - reader->bytes_read);
+        if (error != CRC_READER_OK) {
             return error;
         }
-#ifdef PRL_READER_OSE
+#ifdef CRC_READER_OSE
         reader->crc ^= UINT32_MAX;
 #endif
-        reader->state = PRL_READER_FINISHED;
+        reader->state = CRC_READER_FINISHED;
     }
-    if (reader->state != PRL_READER_FINISHED) {
-        return PRL_READER_ERR_STATE;
+    if (reader->state != CRC_READER_FINISHED) {
+        return CRC_READER_ERR_STATE;
     }
     *crc = reader->crc;
-    return PRL_READER_OK;
+    return CRC_READER_OK;
 }
 
-PRL_READER_STATUS_T prl_reader_close(PRL_READER_T *reader)
+CRC_READER_STATUS_T crc_reader_close(CRC_READER_T *reader)
 {
     if (reader == NULL) {
-        return PRL_READER_ERR_ARG;
+        return CRC_READER_ERR_ARG;
     }
-    if (reader->state == PRL_READER_CLOSED) {
-        return PRL_READER_OK;
+    if (reader->state == CRC_READER_CLOSED) {
+        return CRC_READER_OK;
     }
 
     /* Не повторяем close при EINTR: номер fd может уже использоваться
      * другим файлом. Возвращаем ошибку вызывающему коду. */
     const int fd = reader->fd;
-    *reader = (PRL_READER_T)PRL_READER_INIT;
-    return (close(fd) == 0) ? PRL_READER_OK : PRL_READER_ERR_CLOSE;
+    *reader = (CRC_READER_T)CRC_READER_INIT;
+    return (close(fd) == 0) ? CRC_READER_OK : CRC_READER_ERR_CLOSE;
 }
