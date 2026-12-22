@@ -14,13 +14,13 @@
 
 /* В OSE хранится промежуточный регистр, zlib возвращает уже инвертированный
  * результат. Разница касается только старта, обновления и финального XOR. */
-int prl_reader_open(PRL_READER_T *reader, const char *path)
+PRL_READER_STATUS_T prl_reader_open(PRL_READER_T *reader, const char *path)
 {
     if ((reader == NULL) || (path == NULL)) {
-        return EINVAL;
+        return PRL_READER_ERR_ARG;
     }
     if (reader->state != PRL_READER_CLOSED) {
-        return EBUSY;
+        return PRL_READER_ERR_STATE;
     }
 
     int fd;
@@ -28,7 +28,7 @@ int prl_reader_open(PRL_READER_T *reader, const char *path)
         fd = open(path, O_RDONLY);
     } while ((fd < 0) && (errno == EINTR));
     if (fd < 0) {
-        return errno;
+        return PRL_READER_ERR_OPEN;
     }
 
     /* Фиксируем границу до первого read. При отказе сохраняем первичную
@@ -39,15 +39,15 @@ int prl_reader_open(PRL_READER_T *reader, const char *path)
         rc = fstat(fd, &info);
     } while ((rc < 0) && (errno == EINTR));
 
-    int error = 0;
+    PRL_READER_STATUS_T error = PRL_READER_OK;
     if (rc < 0) {
-        error = errno;
+        error = PRL_READER_ERR_STAT;
     } else if (!S_ISREG(info.st_mode)) {
-        error = EINVAL;
+        error = PRL_READER_ERR_ARG;
     } else if ((uintmax_t)info.st_size > UINT32_MAX) {
-        error = PRL_READER_TOO_LARGE;
+        error = PRL_READER_ERR_SIZE;
     }
-    if (error != 0) {
+    if (error != PRL_READER_OK) {
         (void)close(fd);
         return error;
     }
@@ -61,31 +61,34 @@ int prl_reader_open(PRL_READER_T *reader, const char *path)
     reader->crc = 0U;
 #endif
     reader->state = PRL_READER_OPEN;
-    return 0;
+    return PRL_READER_OK;
 }
 
 /* Любая ошибка чтения запрещает выдачу итоговой CRC частичного образа. */
-static int check_request(PRL_READER_T *reader, size_t size)
+static PRL_READER_STATUS_T check_request(PRL_READER_T *reader, size_t size)
 {
-    if ((reader == NULL) || (reader->state != PRL_READER_OPEN)) {
-        return EINVAL;
+    if (reader == NULL) {
+        return PRL_READER_ERR_ARG;
+    }
+    if (reader->state != PRL_READER_OPEN) {
+        return PRL_READER_ERR_STATE;
     }
     if (size > reader->size - reader->bytes_read) {
         reader->state = PRL_READER_FAILED;
-        return PRL_READER_TRUNCATED;
+        return PRL_READER_ERR_SIZE;
     }
-    return 0;
+    return PRL_READER_OK;
 }
 
-static int read_exact(PRL_READER_T *reader, void *dst, size_t size, bool with_crc)
+static PRL_READER_STATUS_T read_exact(PRL_READER_T *reader, void *dst, size_t size, bool with_crc)
 {
-    const int error = check_request(reader, size);
-    if (error != 0) {
+    const PRL_READER_STATUS_T error = check_request(reader, size);
+    if (error != PRL_READER_OK) {
         return error;
     }
     if ((dst == NULL) && (size != 0U)) {
         reader->state = PRL_READER_FAILED;
-        return EINVAL;
+        return PRL_READER_ERR_ARG;
     }
 
     unsigned char *bytes = dst;
@@ -101,7 +104,7 @@ static int read_exact(PRL_READER_T *reader, void *dst, size_t size, bool with_cr
         }
         if (n <= 0) {
             reader->state = PRL_READER_FAILED;
-            return (n == 0) ? PRL_READER_TRUNCATED : errno;
+            return (n == 0) ? PRL_READER_ERR_EOF : PRL_READER_ERR_READ;
         }
 
         /* Учитываем только полученные байты, включая короткие чтения. */
@@ -115,26 +118,26 @@ static int read_exact(PRL_READER_T *reader, void *dst, size_t size, bool with_cr
         done += (size_t)n;
         reader->bytes_read += (uint32_t)n;
     }
-    return 0;
+    return PRL_READER_OK;
 }
 
-int prl_reader_read(PRL_READER_T *reader, void *dst, size_t size)
+PRL_READER_STATUS_T prl_reader_read(PRL_READER_T *reader, void *dst, size_t size)
 {
     return read_exact(reader, dst, size, true);
 }
 
-int prl_reader_read_raw(PRL_READER_T *reader, void *dst, size_t size)
+PRL_READER_STATUS_T prl_reader_read_raw(PRL_READER_T *reader, void *dst, size_t size)
 {
     return read_exact(reader, dst, size, false);
 }
 
-int prl_reader_skip(PRL_READER_T *reader, size_t size)
+PRL_READER_STATUS_T prl_reader_skip(PRL_READER_T *reader, size_t size)
 {
     /* Проверяем весь запрос до первого чтения. Padding читаем через тот же
      * путь, что и полезные данные. Никаких операций позиционирования. */
-    int error = check_request(reader, size);
+    PRL_READER_STATUS_T error = check_request(reader, size);
     unsigned char scratch[256];
-    while ((error == 0) && (size != 0U)) {
+    while ((error == PRL_READER_OK) && (size != 0U)) {
         const size_t chunk = (size > sizeof(scratch)) ? sizeof(scratch) : size;
         error = prl_reader_read(reader, scratch, chunk);
         size -= chunk;
@@ -142,14 +145,14 @@ int prl_reader_skip(PRL_READER_T *reader, size_t size)
     return error;
 }
 
-int prl_reader_finish(PRL_READER_T *reader, uint32_t *crc)
+PRL_READER_STATUS_T prl_reader_finish(PRL_READER_T *reader, uint32_t *crc)
 {
     if ((reader == NULL) || (crc == NULL)) {
-        return EINVAL;
+        return PRL_READER_ERR_ARG;
     }
     if (reader->state == PRL_READER_OPEN) {
-        const int error = prl_reader_skip(reader, reader->size - reader->bytes_read);
-        if (error != 0) {
+        const PRL_READER_STATUS_T error = prl_reader_skip(reader, reader->size - reader->bytes_read);
+        if (error != PRL_READER_OK) {
             return error;
         }
 #ifdef PRL_READER_OSE
@@ -158,24 +161,24 @@ int prl_reader_finish(PRL_READER_T *reader, uint32_t *crc)
         reader->state = PRL_READER_FINISHED;
     }
     if (reader->state != PRL_READER_FINISHED) {
-        return EINVAL;
+        return PRL_READER_ERR_STATE;
     }
     *crc = reader->crc;
-    return 0;
+    return PRL_READER_OK;
 }
 
-int prl_reader_close(PRL_READER_T *reader)
+PRL_READER_STATUS_T prl_reader_close(PRL_READER_T *reader)
 {
     if (reader == NULL) {
-        return EINVAL;
+        return PRL_READER_ERR_ARG;
     }
     if (reader->state == PRL_READER_CLOSED) {
-        return 0;
+        return PRL_READER_OK;
     }
 
     /* Не повторяем close при EINTR: номер fd может уже использоваться
      * другим файлом. Возвращаем ошибку вызывающему коду. */
     const int fd = reader->fd;
     *reader = (PRL_READER_T)PRL_READER_INIT;
-    return (close(fd) == 0) ? 0 : errno;
+    return (close(fd) == 0) ? PRL_READER_OK : PRL_READER_ERR_CLOSE;
 }

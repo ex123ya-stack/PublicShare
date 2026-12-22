@@ -34,12 +34,12 @@ typedef struct {
 } PRL_PARAMS_LAYOUT_T;
 
 /* Только менеджер сопоставляет ошибки общего reader со статусами PRL. */
-static PRL_MGR_STATUS_T read_status(int error)
+static PRL_MGR_STATUS_T read_status(PRL_READER_STATUS_T error)
 {
-    if (error == PRL_READER_TRUNCATED) {
+    if ((error == PRL_READER_ERR_EOF) || (error == PRL_READER_ERR_SIZE)) {
         return PRL_MGR_ERR_TRUNCATED;
     }
-    return (error == 0) ? PRL_MGR_OK : PRL_MGR_ERR_READ;
+    return (error == PRL_READER_OK) ? PRL_MGR_OK : PRL_MGR_ERR_READ;
 }
 
 static PRL_MGR_STATUS_T load_header(PRL_READER_T *reader,
@@ -49,11 +49,11 @@ static PRL_MGR_STATUS_T load_header(PRL_READER_T *reader,
      * Пишем через байтовый указатель, поскольку заголовок упакован. */
     const size_t prefix = offsetof(PRL_PARAMS_IMAGE_HEADER, crc);
     unsigned char *bytes = (unsigned char *)header;
-    int error = prl_reader_read(reader, bytes, prefix);
-    if (error == 0) {
+    PRL_READER_STATUS_T error = prl_reader_read(reader, bytes, prefix);
+    if (error == PRL_READER_OK) {
         error = prl_reader_read_raw(reader, &bytes[prefix], sizeof(header->crc));
     }
-    if (error != 0) {
+    if (error != PRL_READER_OK) {
         return read_status(error);
     }
 
@@ -133,8 +133,8 @@ static PRL_MGR_STATUS_T load_descs(PRL_READER_T *reader,
      * Доверяем генератору в отношении срезов и начальных флагов. */
     for (uint32_t id = 0U; id < ctx->desc_count; ++id) {
         PRL_PARAM_IMAGE_DESC_T src;
-        const int error = prl_reader_read(reader, &src, sizeof(src));
-        if (error != 0) {
+        const PRL_READER_STATUS_T error = prl_reader_read(reader, &src, sizeof(src));
+        if (error != PRL_READER_OK) {
             return read_status(error);
         }
 
@@ -164,8 +164,8 @@ static PRL_MGR_STATUS_T load_payload(PRL_READER_T *reader,
         if (offset < reader->bytes_read) {
             return PRL_MGR_ERR_IMAGE;
         }
-        const int error = prl_reader_skip(reader, offset - reader->bytes_read);
-        if (error != 0) {
+        const PRL_READER_STATUS_T error = prl_reader_skip(reader, offset - reader->bytes_read);
+        if (error != PRL_READER_OK) {
             return read_status(error);
         }
 
@@ -180,8 +180,8 @@ static PRL_MGR_STATUS_T load_payload(PRL_READER_T *reader,
 
     /* Только после двух секций разрешено дочитать хвост и сравнить CRC. */
     uint32_t actual;
-    const int error = prl_reader_finish(reader, &actual);
-    if (error != 0) {
+    const PRL_READER_STATUS_T error = prl_reader_finish(reader, &actual);
+    if (error != PRL_READER_OK) {
         return read_status(error);
     }
     return (actual == header->crc) ? PRL_MGR_OK : PRL_MGR_ERR_CRC;

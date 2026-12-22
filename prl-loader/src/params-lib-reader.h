@@ -25,30 +25,36 @@ typedef struct {
  * для чтения. Файл читает и закрывает исключительно reader. */
 #define PRL_READER_INIT { .fd = -1, .state = PRL_READER_CLOSED }
 
-/* Функции возвращают 0 при успехе, положительный код errno при ошибке
- * системного вызова или одно из двух отрицательных значений ниже. */
-enum {
-    PRL_READER_TRUNCATED = -1, /* Запрос за границей или неожиданный EOF. */
-    PRL_READER_TOO_LARGE = -2  /* Размер не представим в uint32_t. */
-};
+/* Все функции возвращают только статусы ридера. */
+typedef enum {
+    PRL_READER_OK = 0,
+    PRL_READER_ERR_ARG,
+    PRL_READER_ERR_STATE,
+    PRL_READER_ERR_OPEN,
+    PRL_READER_ERR_STAT,
+    PRL_READER_ERR_READ,
+    PRL_READER_ERR_CLOSE,
+    PRL_READER_ERR_EOF,
+    PRL_READER_ERR_SIZE
+} PRL_READER_STATUS_T;
 
-int prl_reader_open(PRL_READER_T *reader, const char *path);
+PRL_READER_STATUS_T prl_reader_open(PRL_READER_T *reader, const char *path);
 
 /* Чтение ровно size байт. При сбое ввода буфер может быть заполнен частично.
  * После ошибки чтения или пропуска разрешено только закрыть файл. */
-int prl_reader_read(PRL_READER_T *reader, void *dst, size_t size);
+PRL_READER_STATUS_T prl_reader_read(PRL_READER_T *reader, void *dst, size_t size);
 
 /* Прочитать и исключить из CRC (поле эталонной контрольной суммы). */
-int prl_reader_read_raw(PRL_READER_T *reader, void *dst, size_t size);
+PRL_READER_STATUS_T prl_reader_read_raw(PRL_READER_T *reader, void *dst, size_t size);
 
 /* Относительный пропуск вперёд. Все пропущенные байты входят в CRC. */
-int prl_reader_skip(PRL_READER_T *reader, size_t size);
+PRL_READER_STATUS_T prl_reader_skip(PRL_READER_T *reader, size_t size);
 
 /* Дочитать остаток с CRC. Повторный finish возвращает тот же результат.
  * Файл остаётся открытым, дальнейшие операции чтения запрещены. */
-int prl_reader_finish(PRL_READER_T *reader, uint32_t *crc);
+PRL_READER_STATUS_T prl_reader_finish(PRL_READER_T *reader, uint32_t *crc);
 
 /* Закрыть даже при ошибке загрузки. Повторный close безопасен. */
-int prl_reader_close(PRL_READER_T *reader);
+PRL_READER_STATUS_T prl_reader_close(PRL_READER_T *reader);
 
 #endif
