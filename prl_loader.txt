@@ -1,0 +1,123 @@
+PRL — загрузка общего региона параметров (C17 / OSE)
+
+Один регион: context | padding | runtime descriptors | padding | data. Платформенные shared_alloc/shared_free необходимо связать с ose_mmap/ose_mm_free. Ниже шаблон: типы, статусы и функции проверки образа определяются проектом.
+
+    static bool read_exact(int fd, void *buffer, size_t size)
+    {
+        uint8_t *dst = buffer;
+        while (size != 0U) {
+            size_t chunk = size > 16384U ? 16384U : size;
+            ssize_t n = read(fd, dst, chunk);
+            if (n > 0) {
+                dst += (size_t)n;
+                size -= (size_t)n;
+            } else if ((n == 0) || (errno != EINTR)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static bool reserve(size_t *cursor, size_t *offset,
+                        size_t count, size_t item_size, size_t align)
+    {
+        if ((align == 0U) || (item_size == 0U)) {
+            return false;
+        }
+        size_t pad = (align - (*cursor % align)) % align;
+        if (pad > SIZE_MAX - *cursor) {
+            return false;
+        }
+        size_t start = *cursor + pad;
+        if (count > (SIZE_MAX - start) / item_size) {
+            return false;
+        }
+        *offset = start;
+        *cursor = start + count * item_size;
+        return true;
+    }
+
+    static const prl_param_ctx_t *g_ctx;
+
+    _Static_assert(sizeof(prl_param_desc_t) >=
+                   sizeof(prl_param_image_desc_t), "Descriptor size");
+
+    static void expand_descs(prl_param_ctx_t *ctx)
+    {
+        const uint8_t *raw = (const uint8_t *)ctx->descs;
+        for (size_t i = ctx->desc_count; i != 0U; --i) {
+            size_t index = i - 1U;
+            prl_param_image_desc_t d;
+            memcpy(&d, &raw[index * sizeof(d)], sizeof(d));
+            ctx->descs[index] = (prl_param_desc_t){
+                .slice = d.slice,
+                .flags = d.flags,
+                .updated_at = 0U
+            };
+        }
+    }
+
+    static prl_status_t load_region(int fd,
+        const prl_param_image_header_t *hdr,
+        prl_param_ctx_t **out)
+    {
+        size_t total = sizeof(prl_param_ctx_t);
+        size_t desc_offset, data_offset;
+        if (!reserve(&total, &desc_offset, hdr->desc_count,
+                     sizeof(prl_param_desc_t), _Alignof(prl_param_desc_t)) ||
+            !reserve(&total, &data_offset, hdr->data_size, 1U,
+                     hdr->data_align) || total > PRL_MAX_REGION_SIZE) {
+            return PRL_ERR_IMAGE;
+        }
+        size_t align = max_size(_Alignof(prl_param_ctx_t),
+                                _Alignof(prl_param_desc_t));
+        align = max_size(align, hdr->data_align);
+        uint8_t *base = shared_alloc(total, align);
+        if (base == NULL) {
+            return PRL_ERR_MEMORY;
+        }
+        prl_param_ctx_t *ctx = (prl_param_ctx_t *)base;
+        *ctx = (prl_param_ctx_t){
+            .desc_count = hdr->desc_count,
+            .data_size = hdr->data_size,
+            .descs = (prl_param_desc_t *)(base + desc_offset),
+            .data = base + data_offset
+        };
+        size_t bytes = ctx->desc_count * sizeof(prl_param_image_desc_t);
+        prl_status_t status;
+        if (!read_exact(fd, ctx->descs, bytes) ||
+            !read_exact(fd, ctx->data, ctx->data_size)) {
+            status = PRL_ERR_IO;
+        } else if (!validate_crc(hdr, ctx)) {
+            status = PRL_ERR_CRC;
+        } else if (!validate_image_descs(hdr, ctx)) {
+            status = PRL_ERR_IMAGE;
+        } else {
+            expand_descs(ctx);
+            *out = ctx;
+            status = PRL_SUCCESS;
+        }
+        if (status != PRL_SUCCESS) {
+            shared_free(base);
+        }
+        return status;
+    }
+
+    prl_status_t prl_param_load(int fd, uint64_t expected_version,
+                                prl_param_ctx_t **out)
+    {
+        prl_param_image_header_t hdr;
+        if ((out == NULL) || (fd < 0)) {
+            return PRL_ERR_ARG;
+        }
+        if (!read_exact(fd, &hdr, sizeof(hdr))) {
+            return PRL_ERR_IO;
+        }
+        if (!validate_header(&hdr, expected_version) ||
+            !validate_file_size(fd, &hdr)) {
+            return PRL_ERR_IMAGE;
+        }
+        return load_region(fd, &hdr, out);
+    }
+
+Предусловия: fd находится в начале неизменяемого файла; формат последовательный header/descs/data без отступов; ABI совпадает; validate_header проверяет magic, версии, размеры, допустимое выравнивание (степень двойки); validate_file_size не меняет позицию файла; CRC и границы срезов проверяются до расширения дескрипторов. При наличии файловых смещений нужны lseek или pread. Публикация через set_envp только после восстановления NVM и полной инициализации. Указатели в общем контексте допустимы только при одинаковом отображении памяти. Код не проверен на SDK и не сертифицирован по MISRA. Префикс g_ допустим для файловых static-переменных.
