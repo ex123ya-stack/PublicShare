@@ -18,8 +18,10 @@ def patch(raw: bytes, endian: str) -> bytes:
 
     # Поле crc — последнее 32-битное слово заголовка.
     offset = header.size - 4
-    image[offset:header.size] = bytes(4)
-    checksum = zlib.crc32(image)
+    # Полностью пропускаем поле CRC, включая в расчёт все отступы.
+    view = memoryview(image)
+    checksum = zlib.crc32(view[:offset])
+    checksum = zlib.crc32(view[header.size:], checksum)
     image[offset:header.size] = checksum.to_bytes(4, endian)
     return bytes(image)
 

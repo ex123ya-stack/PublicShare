@@ -10,19 +10,21 @@ ROOT = Path(__file__).resolve().parents[1]
 PATCH = ROOT / "tools" / "patch_crc.py"
 
 
-def image(endian, padded=False, size=8, align=64):
+def image(endian, padded=False, size=8, align=64, data_first=False):
     order = ">" if endian == "big" else "<"
     # Дескриптор 0 специально указывает дальше, чем дескриптор 1.
     descs = struct.pack(order + "IHHIHH", 4, 4, 0x180, 0, 2, 1)
-    first, middle, tail = (b"a" * 7, b"b" * 177, b"end") if padded else (b"", b"", b"")
+    first, middle, tail = (b"a" * 7, b"b" * 777, b"end") if padded else (b"", b"", b"")
     data = bytes(i % 251 for i in range(size))
-    desc_offset = 32 + len(first)
-    data_offset = desc_offset + len(descs) + len(middle)
-    total_size = data_offset + size + len(tail)
+    a, b = (data, descs) if data_first else (descs, data)
+    start_a = 32 + len(first)
+    start_b = start_a + len(a) + len(middle)
+    desc_offset, data_offset = (start_b, start_a) if data_first else (start_a, start_b)
+    total_size = start_b + len(b) + len(tail)
     hdr = struct.pack(order + "8I", 0xDEF1412, total_size, desc_offset, 2,
                       data_offset, size, align, 0)
-    raw = hdr + first + descs + middle + data + tail
-    return raw[:28] + zlib.crc32(raw).to_bytes(4, endian) + raw[32:]
+    raw = hdr + first + a + middle + b + tail
+    return raw[:28] + zlib.crc32(raw[:28] + raw[32:]).to_bytes(4, endian) + raw[32:]
 
 
 def cases():
@@ -33,6 +35,9 @@ def cases():
     yield "bad_truncated", valid[:-1]
     yield "bad_extra", valid + b"x"
     yield "padded", padded
+    yield "reverse", image(sys.byteorder, data_first=True)
+    yield "reverse_padded", image(sys.byteorder, data_first=True, padded=True)
+    yield "crc_legacy", valid[:28] + zlib.crc32(valid[:28] + bytes(4) + valid[32:]).to_bytes(4, sys.byteorder) + valid[32:]
     yield "large", image(sys.byteorder, size=40000)
     yield "align1", image(sys.byteorder, align=1)
     for name in ("normal", "short", "nomem", "misaligned", "io", "eof", "env", "retry", "close"):

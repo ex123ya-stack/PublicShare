@@ -1,30 +1,29 @@
-# Только для тестов на Linux. На борту используйте исходники из README.
+# Linux, GCC/Clang, GNU ld, zlib, Python 3. На борту см. README.
 CC ?= cc
 PYTHON ?= python3
-CPPFLAGS += -D_POSIX_C_SOURCE=200809L -Iinclude -Isrc -Itests/fixture
+CPPFLAGS += -D_POSIX_C_SOURCE=200809L -Isrc
 CFLAGS += -std=c17 -Wall -Wextra -Wpedantic -Wconversion -Wshadow -Werror -g
-SOURCES = src/params-lib-manager.c src/manager/params.c src/prl-reader.c src/prl-crc32.c
-HEADERS = $(wildcard include/*.h src/*.h src/manager/*.h tests/fixture/*.h)
+READER = src/params-lib-reader.c
+LOADER = $(READER) src/params-lib-manager.c src/params-lib-manager-param.c
 WRAP = -Wl,--wrap=read -Wl,--wrap=close
+HOST = -Iinclude -Itests/fixture
+OSE_MODEL = -DPRL_READER_OSE -Itests/fixture
 
 .PHONY: test sanitize clean
-test: build/test-loader build/ose-memory.o
+test:
+	mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(READER) tests/test_reader.c -lz -o build/test-reader
+	./build/test-reader
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(OSE_MODEL) $(READER) tests/test_reader.c -lz -o build/test-reader-ose
+	./build/test-reader-ose
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(HOST) $(LOADER) tests/test_loader.c $(WRAP) -lz -o build/test-loader
 	$(PYTHON) tests/run.py build/test-loader
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(HOST) -DPRL_READER_OSE $(LOADER) tests/test_loader.c $(WRAP) -lz -o build/test-loader-ose
+	$(PYTHON) tests/run.py build/test-loader-ose
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c port/ose-memory.c -o build/ose-memory.o
 
-build/test-loader: $(SOURCES) tests/test_loader.c $(HEADERS)
-	mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(SOURCES) tests/test_loader.c $(WRAP) -o $@
-
-# Отдельная компиляция заглушек, в тестовый бинарник они не линкуются.
-build/ose-memory.o: port/ose-memory.c src/prl-memory.h
-	mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
-
-sanitize:
-	mkdir -p build
-	$(CC) $(CPPFLAGS) $(CFLAGS) -fsanitize=address,undefined -fno-sanitize-recover=all \
-		-fno-omit-frame-pointer -no-pie $(SOURCES) tests/test_loader.c $(WRAP) -o build/test-san
-	$(PYTHON) tests/run.py build/test-san
+sanitize: CFLAGS += -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -no-pie
+sanitize: test
 
 clean:
-	rm -f build/test-loader build/test-san build/ose-memory.o
+	rm -f build/test-loader build/test-reader build/test-loader-ose build/test-reader-ose build/ose-memory.o

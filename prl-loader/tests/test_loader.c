@@ -2,9 +2,7 @@
  * работают с файлом, который независимо от C-кода сформировал Python. */
 #include "params-lib-manager.h"
 #include "params-lib-internal.h"
-#include "prl-crc32.h"
 #include "prl-memory.h"
-#include "prl-reader.h"
 #include <ose.h>
 
 #include <assert.h>
@@ -13,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/stat.h>
 
 static const char *scenario;
 static PRL_PARAMS_CONTEXT_T *published;
@@ -22,6 +21,7 @@ static unsigned int alloc_calls;
 static unsigned int free_calls;
 static unsigned int env_calls;
 static unsigned int read_calls;
+static size_t bytes_read;
 
 static int is_case(const char *name)
 {
@@ -42,14 +42,18 @@ ssize_t __wrap_read(int fd, void *buffer, size_t size)
             size = 3U;
         }
     }
-    if ((read_calls == 2U) && is_case("io")) {
+    if ((read_calls == 3U) && is_case("io")) {
         errno = EIO;
         return -1;
     }
-    if ((read_calls == 4U) && is_case("eof")) {
+    if ((read_calls == 5U) && is_case("eof")) {
         return 0;
     }
-    return __real_read(fd, buffer, size);
+    const ssize_t n = __real_read(fd, buffer, size);
+    if (n > 0) {
+        bytes_read += (size_t)n;
+    }
+    return n;
 }
 
 int __real_close(int fd);
@@ -100,6 +104,10 @@ void prl_shared_free(void *base)
 OSBOOLEAN set_envp(int pid, const char *name, void *value)
 {
     ++env_calls;
+    struct stat file_info;
+    assert(stat("params.bin", &file_info) == 0);
+    /* Ровно один проход на каждую попытку, даже при обратном порядке. */
+    assert(bytes_read == (size_t)file_info.st_size * env_calls);
     assert(pid == 0);
     assert(strcmp(name, PRL_PARAMS_CTX_ENV_NAME) == 0);
     assert(value == allocation);
@@ -134,9 +142,6 @@ int main(int argc, char **argv)
 {
     assert(argc == 2);
     scenario = argv[1];
-    const uint32_t crc = prl_crc32_update(0U, "1234", 4U);
-    assert(prl_crc32_update(crc, "56789", 5U) == UINT32_C(0xCBF43926));
-
     const PRL_MGR_STATUS_T rc = prl_mgr_params_init();
     if (is_case("retry")) {
         /* Ошибка публикации оставляет менеджер в состоянии до загрузки. */
