@@ -5,9 +5,15 @@
 #include "params-lib-internal.h"
 
 #include <ose.h>
+#include <ose_spi/checksum.h>
+#include <errno.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 /* Заголовок состоит из 8 слов, файловый дескриптор — из 8 байт.
  * Поле crc расположено по смещению 28, как в tools/patch_crc.py. */
@@ -17,28 +23,52 @@ _Static_assert(sizeof(PRL_PARAM_IMAGE_DESC_T) == 8U, "Unexpected file descriptor
 _Static_assert(sizeof(PRL_PARAM_ID_T) == 2U, "Revisit ID limit");
 _Static_assert(SIZE_MAX >= UINT32_MAX, "At least 32-bit size_t required");
 
-/* Только менеджер сопоставляет ошибки общего reader со статусами PRL. */
-static PRL_MGR_STATUS_T read_status(CRC_READER_STATUS_T error)
+/* Сначала в рабочий массив помещается вся таблица из файла. */
+_Static_assert(sizeof(PRL_PARAM_DESC_T) >= sizeof(PRL_PARAM_IMAGE_DESC_T),
+               "Runtime descriptors must fit the image table");
+
+/* Короткое чтение допустимо. Ноль до конца запроса означает обрыв файла. */
+static PRL_MGR_STATUS_T read_exact(int fd, void *dst, size_t size)
 {
-    if ((error == CRC_READER_ERR_EOF) || (error == CRC_READER_ERR_SIZE)) {
-        return PRL_MGR_ERR_TRUNCATED;
+    unsigned char *out = dst;
+    while (size != 0U) {
+        const size_t count = (size > (size_t)SSIZE_MAX) ? (size_t)SSIZE_MAX : size;
+        const ssize_t n = read(fd, out, count);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return PRL_MGR_ERR_READ;
+        }
+        if (n == 0) {
+            return PRL_MGR_ERR_TRUNCATED;
+        }
+        out += (size_t)n;
+        size -= (size_t)n;
     }
-    return (error == CRC_READER_OK) ? PRL_MGR_OK : PRL_MGR_ERR_READ;
+    return PRL_MGR_OK;
 }
 
-static PRL_MGR_STATUS_T load_header(CRC_READER_T *reader,
-                                    PRL_PARAMS_IMAGE_HEADER *header)
+static PRL_MGR_STATUS_T load_header(int fd, PRL_PARAMS_IMAGE_HEADER *header)
 {
-    /* crc — последнее поле. Читаем его без обновления контрольной суммы.
-     * Пишем через байтовый указатель, поскольку заголовок упакован. */
-    const size_t prefix = offsetof(PRL_PARAMS_IMAGE_HEADER, crc);
-    unsigned char *bytes = (unsigned char *)header;
-    CRC_READER_STATUS_T error = crc_reader_read(reader, bytes, prefix);
-    if (error == CRC_READER_OK) {
-        error = crc_reader_read_raw(reader, &bytes[prefix], sizeof(header->crc));
+    struct stat info;
+    int rc;
+    do {
+        rc = fstat(fd, &info);
+    } while ((rc < 0) && (errno == EINTR));
+    if ((rc < 0) || !S_ISREG(info.st_mode) || (info.st_size < 0)) {
+        return PRL_MGR_ERR_OPEN;
     }
-    if (error != CRC_READER_OK) {
-        return read_status(error);
+
+    /* off_t на хосте может быть шире поля total_size. */
+    const uint32_t file_size = (uint32_t)info.st_size;
+    if ((off_t)file_size != info.st_size) {
+        return PRL_MGR_ERR_OPEN;
+    }
+
+    const PRL_MGR_STATUS_T status = read_exact(fd, header, sizeof(*header));
+    if (status != PRL_MGR_OK) {
+        return status;
     }
 
     /* Проверяем основные поля до выделения памяти.
@@ -51,7 +81,7 @@ static PRL_MGR_STATUS_T load_header(CRC_READER_T *reader,
 
     /* Сначала проверяем смещения. Длина первой секции ограничена
      * началом второй, длина второй — концом файла. */
-    if ((header->total_size != reader->size) ||
+    if ((header->total_size != file_size) ||
         (header->desc_offset < sizeof(*header)) ||
         (header->data_offset < sizeof(*header)) ||
         (header->desc_offset > header->total_size) ||
@@ -78,19 +108,76 @@ static size_t align_up(size_t value, size_t alignment)
     return (value + mask) & ~mask;
 }
 
-static PRL_MGR_STATUS_T load_descs(CRC_READER_T *reader,
-                                   PRL_PARAMS_CONTEXT_T *ctx)
+/* Отступы тоже входят в CRC. Держим в памяти только одну порцию. */
+static PRL_MGR_STATUS_T read_padding(int fd, size_t size, uint32_t *crc)
 {
-    /* Порядок в файле задаёт ID. Смещения внутри data могут идти вразнобой.
-     * Доверяем генератору в отношении срезов и начальных флагов. */
-    for (uint32_t id = 0U; id < ctx->desc_count; ++id) {
-        PRL_PARAM_IMAGE_DESC_T src;
-        const CRC_READER_STATUS_T error = crc_reader_read(reader, &src, sizeof(src));
-        if (error != CRC_READER_OK) {
-            return read_status(error);
+    unsigned char buf[128];
+    while (size != 0U) {
+        const size_t n = (size < sizeof(buf)) ? size : sizeof(buf);
+        const PRL_MGR_STATUS_T status = read_exact(fd, buf, n);
+        if (status != PRL_MGR_OK) {
+            return status;
+        }
+        *crc = ose_crc32(*crc, buf, (int)n);
+        size -= n;
+    }
+    return PRL_MGR_OK;
+}
+
+/* Читаем обе секции по возрастанию смещения, сразу на их места в RAM.
+ * Границы и отсутствие пересечений уже проверены в load_header. */
+static PRL_MGR_STATUS_T load_payload(int fd, const PRL_PARAMS_IMAGE_HEADER *header,
+                                     PRL_PARAMS_CONTEXT_T *ctx)
+{
+    /* Последнее поле заголовка содержит эталонную CRC и в расчёт не входит. */
+    uint32_t crc = ose_crc32(CRC32_INIT, (const unsigned char *)header,
+                             (int)offsetof(PRL_PARAMS_IMAGE_HEADER, crc));
+    const bool descs_first = header->desc_offset < header->data_offset;
+    const size_t desc_bytes = header->desc_count * sizeof(PRL_PARAM_IMAGE_DESC_T);
+    size_t previous_end = sizeof(*header);
+
+    for (unsigned int i = 0U; i < 2U; ++i) {
+        const bool descs = (i == 0U) ? descs_first : !descs_first;
+        const size_t offset = descs ? header->desc_offset : header->data_offset;
+        const size_t size = descs ? desc_bytes : header->data_size;
+        unsigned char *dst = descs ? (unsigned char *)ctx->descs : ctx->data;
+
+        PRL_MGR_STATUS_T status = read_padding(fd, offset - previous_end, &crc);
+        if (status != PRL_MGR_OK) {
+            return status;
         }
 
-        /* CRC уже учёл исходные 8 байт. updated_at существует только в RAM. */
+        /* Длина в ose_crc32 имеет тип int. Обычно секция читается целиком. */
+        size_t left = size;
+        while (left != 0U) {
+            const size_t n = (left > INT_MAX) ? INT_MAX : left;
+            status = read_exact(fd, dst, n);
+            if (status != PRL_MGR_OK) {
+                return status;
+            }
+            crc = ose_crc32(crc, dst, (int)n);
+            dst += n;
+            left -= n;
+        }
+        previous_end = offset + size;
+    }
+
+    const PRL_MGR_STATUS_T status = read_padding(fd, header->total_size - previous_end, &crc);
+    if (status != PRL_MGR_OK) {
+        return status;
+    }
+    return ((crc ^ UINT32_MAX) == header->crc) ? PRL_MGR_OK : PRL_MGR_ERR_CRC;
+}
+
+/* Расширяем таблицу на месте с конца. Сначала копируем запись целиком,
+ * так как исходная и рабочая записи одного ID могут перекрываться. */
+static void expand_descriptors(PRL_PARAMS_CONTEXT_T *ctx)
+{
+    const unsigned char *raw = (const unsigned char *)ctx->descs;
+    for (uint32_t count = ctx->desc_count; count != 0U; --count) {
+        const uint32_t id = count - 1U;
+        PRL_PARAM_IMAGE_DESC_T src;
+        memcpy(&src, raw + id * sizeof(src), sizeof(src));
         ctx->descs[id] = (PRL_PARAM_DESC_T){
             .offset = src.offset,
             .info = {
@@ -100,51 +187,14 @@ static PRL_MGR_STATUS_T load_descs(CRC_READER_T *reader,
             }
         };
     }
-    return PRL_MGR_OK;
 }
 
-/* Порядок задаётся двумя смещениями. После load_header известно, что
- * области не пересекаются и полностью помещаются в файл. */
-static PRL_MGR_STATUS_T load_payload(CRC_READER_T *reader,
-                                     const PRL_PARAMS_IMAGE_HEADER *header,
-                                     PRL_PARAMS_CONTEXT_T *ctx)
-{
-    const bool descs_first = header->desc_offset < header->data_offset;
-    for (unsigned int i = 0U; i < 2U; ++i) {
-        const bool descs = (i == 0U) ? descs_first : !descs_first;
-        const uint32_t offset = descs ? header->desc_offset : header->data_offset;
-        if (offset < reader->bytes_read) {
-            return PRL_MGR_ERR_IMAGE;
-        }
-        const CRC_READER_STATUS_T error = crc_reader_skip(reader, offset - reader->bytes_read);
-        if (error != CRC_READER_OK) {
-            return read_status(error);
-        }
-
-        /* Обе области выделены заранее, поэтому данные можно читать первыми. */
-        const PRL_MGR_STATUS_T status = descs
-            ? load_descs(reader, ctx)
-            : read_status(crc_reader_read(reader, ctx->data, header->data_size));
-        if (status != PRL_MGR_OK) {
-            return status;
-        }
-    }
-
-    /* Только после двух секций разрешено дочитать хвост и сравнить CRC. */
-    uint32_t actual;
-    const CRC_READER_STATUS_T error = crc_reader_finish(reader, &actual);
-    if (error != CRC_READER_OK) {
-        return read_status(error);
-    }
-    return (actual == header->crc) ? PRL_MGR_OK : PRL_MGR_ERR_CRC;
-}
-
-PRL_MGR_STATUS_T prl_mgr_load_params_bin(CRC_READER_T *reader)
+PRL_MGR_STATUS_T prl_mgr_load_params_bin(int fd)
 {
     PRL_PARAMS_IMAGE_HEADER header;
 
     /* Сначала читаем заголовок. Общая память пока не нужна. */
-    PRL_MGR_STATUS_T status = load_header(reader, &header);
+    PRL_MGR_STATUS_T status = load_header(fd, &header);
     if (status != PRL_MGR_OK) {
         return status;
     }
@@ -200,8 +250,10 @@ PRL_MGR_STATUS_T prl_mgr_load_params_bin(CRC_READER_T *reader)
     ctx->data = &base[data_offset];
     ctx->desc_count = header.desc_count;
 
-    status = load_payload(reader, &header, ctx);
+    status = load_payload(fd, &header, ctx);
     if (status == PRL_MGR_OK) {
+        expand_descriptors(ctx);
+
         /* Единственная точка публикации. Ненулевой OSBOOLEAN означает успех. */
         const OSBOOLEAN ok = set_envp(0, PRL_PARAMS_CTX_ENV_NAME, ctx);
         if (!ok) {

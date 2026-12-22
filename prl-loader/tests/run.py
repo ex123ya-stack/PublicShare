@@ -10,10 +10,15 @@ ROOT = Path(__file__).resolve().parents[1]
 PATCH = ROOT / "tools" / "patch_crc.py"
 
 
-def image(endian, padded=False, size=8, align=64, data_first=False):
+def image(endian, padded=False, size=8, align=64, data_first=False, count=2):
     order = ">" if endian == "big" else "<"
     # Дескриптор 0 специально указывает дальше, чем дескриптор 1.
-    descs = struct.pack(order + "IHHIHH", 4, 4, 0x180, 0, 2, 1)
+    if count == 2:
+        descs = struct.pack(order + "IHHIHH", 4, 4, 0x180, 0, 2, 1)
+    else:
+        size = count
+        descs = b"".join(struct.pack(order + "IHH", count - 1 - i, 1, i)
+                         for i in range(count))
     first, middle, tail = (b"a" * 7, b"b" * 777, b"end") if padded else (b"", b"", b"")
     data = bytes(i % 251 for i in range(size))
     a, b = (data, descs) if data_first else (descs, data)
@@ -21,7 +26,7 @@ def image(endian, padded=False, size=8, align=64, data_first=False):
     start_b = start_a + len(a) + len(middle)
     desc_offset, data_offset = (start_b, start_a) if data_first else (start_a, start_b)
     total_size = start_b + len(b) + len(tail)
-    hdr = struct.pack(order + "8I", 0xDEF1412, total_size, desc_offset, 2,
+    hdr = struct.pack(order + "8I", 0xDEF1412, total_size, desc_offset, count,
                       data_offset, size, align, 0)
     raw = hdr + first + a + middle + b + tail
     return raw[:28] + zlib.crc32(raw[:28] + raw[32:]).to_bytes(4, endian) + raw[32:]
@@ -35,12 +40,19 @@ def cases():
     yield "bad_truncated", valid[:-1]
     yield "bad_extra", valid + b"x"
     yield "padded", padded
+    yield "short_reverse", image(sys.byteorder, data_first=True, padded=True)
+    yield "io_gap", padded
+    yield "eof_tail", padded
+    yield "one", image(sys.byteorder, count=1)
+    yield "many", image(sys.byteorder, count=65535, data_first=True)
     yield "reverse", image(sys.byteorder, data_first=True)
     yield "reverse_padded", image(sys.byteorder, data_first=True, padded=True)
     yield "crc_legacy", valid[:28] + zlib.crc32(valid[:28] + bytes(4) + valid[32:]).to_bytes(4, sys.byteorder) + valid[32:]
     yield "large", image(sys.byteorder, size=40000)
     yield "align1", image(sys.byteorder, align=1)
-    for name in ("normal", "short", "nomem", "zero_addr", "misaligned", "free_align", "free_env", "io", "eof", "env", "retry", "close"):
+    for name in ("normal", "short", "nomem", "zero_addr", "misaligned",
+                 "free_align", "free_env", "io", "eof", "env", "retry", "close",
+                 "open_intr", "stat_intr", "stat_error", "io_close", "desc_eof"):
         yield name, valid
 
     for name, pos in (("crc_header", 28), ("crc_desc", 39), ("crc_gap", 32),

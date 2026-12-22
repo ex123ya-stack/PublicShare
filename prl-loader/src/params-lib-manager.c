@@ -1,7 +1,10 @@
 #include "params-lib-manager.h"
 #include "params-lib-manager-internal.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stdbool.h>
+#include <unistd.h>
 
 /* Путь можно задать при сборке, например -DPRL_PARAMS_PATH='"/bin/params.bin"'. */
 #ifndef PRL_PARAMS_PATH
@@ -17,21 +20,24 @@ PRL_MGR_STATUS_T prl_mgr_params_init(void)
         return PRL_MGR_ALREADY_LOADED;
     }
 
-    CRC_READER_T reader = CRC_READER_INIT;
-    if (crc_reader_open(&reader, PRL_PARAMS_PATH) != CRC_READER_OK) {
+    int fd;
+    do {
+        fd = open(PRL_PARAMS_PATH, O_RDONLY);
+    } while ((fd < 0) && (errno == EINTR));
+    if (fd < 0) {
         return PRL_MGR_ERR_OPEN;
     }
 
-    /* Файл всегда закрывает та функция, которая его открыла. */
-    PRL_MGR_STATUS_T status = prl_mgr_load_params_bin(&reader);
-    const CRC_READER_STATUS_T close_status = crc_reader_close(&reader);
+    PRL_MGR_STATUS_T status = prl_mgr_load_params_bin(fd);
+    /* Закрываем один раз. При ошибке загрузки сохраняем её код. */
+    const int close_status = close(fd);
 
     if (status == PRL_MGR_OK) {
         published = true;
 
         /* Контекст уже виден модулям. Его нельзя освободить или загрузить
          * второй раз из-за ошибки закрытия входного файла. */
-        if (close_status != CRC_READER_OK) {
+        if (close_status != 0) {
             status = PRL_MGR_LOADED_CLOSE_ERROR;
         }
     }
