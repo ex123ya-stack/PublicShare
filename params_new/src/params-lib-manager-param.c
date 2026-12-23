@@ -30,7 +30,7 @@ static bool read_header(int fd, PRL_PARAMS_IMAGE_HEADER *header, uint32_t *crc)
         return false;
     }
     /* Последнее поле содержит ожидаемую CRC. Пропускаем его целиком. */
-    *crc = ose_crc32(CRC32_INIT, (const unsigned char *)header,
+    *crc = ose_crc32(*crc, (const unsigned char *)header,
                      (int)offsetof(PRL_PARAMS_IMAGE_HEADER, crc));
     return true;
 }
@@ -113,7 +113,7 @@ static PRL_MGR_STATUS_T load_descs(int fd, PRL_PARAMS_CONTEXT_T *ctx,
 }
 
 static PRL_MGR_STATUS_T load_sections(int fd, const PRL_PARAMS_IMAGE_HEADER *h,
-                                      off_t file_size, PRL_PARAMS_CONTEXT_T *ctx,
+                                      uint32_t file_size, PRL_PARAMS_CONTEXT_T *ctx,
                                       uint32_t *crc)
 {
     /* Смещения проверены. Читаем строго вперёд в порядке секций файла. */
@@ -148,8 +148,8 @@ static size_t align_up(size_t value, size_t alignment)
     return (value + mask) & ~mask;
 }
 
-static PRL_MGR_STATUS_T init_shared(int fd, const PRL_PARAMS_IMAGE_HEADER *h,
-                                    off_t file_size, uint32_t crc)
+static PRL_MGR_STATUS_T create_shared(const PRL_PARAMS_IMAGE_HEADER *h,
+                                      PRL_PARAMS_CONTEXT_T **out)
 {
     /* В RAM всегда идут контекст, рабочие дескрипторы, данные. */
     const size_t descs_offset = align_up(sizeof(PRL_PARAMS_CONTEXT_T),
@@ -179,20 +179,8 @@ static PRL_MGR_STATUS_T init_shared(int fd, const PRL_PARAMS_IMAGE_HEADER *h,
     ctx->data = base + data_offset;
     ctx->desc_count = h->desc_count;
 
-    PRL_MGR_STATUS_T status = load_sections(fd, h, file_size, ctx, &crc);
-    if (status == PRL_MGR_OK) {
-        if ((crc ^ UINT32_MAX) != h->crc) {
-            status = FMT_ERR;
-        } else if (!set_envp(0, PRL_PARAMS_CTX_ENV_NAME, ctx)) {
-            status = PRL_MGR_ERR_ENV;
-        }
-    }
-
-    /* После публикации регион остаётся доступен потребителям. */
-    if (status != PRL_MGR_OK && ose_mm_free(addr) != 0) {
-        return PRL_MGR_ERR_FREE;
-    }
-    return status;
+    *out = ctx;
+    return PRL_MGR_OK;
 }
 
 PRL_MGR_STATUS_T prl_manager_load_params(int fd)
@@ -206,13 +194,31 @@ PRL_MGR_STATUS_T prl_manager_load_params(int fd)
         return FILE_ERR;
     }
 
+    uint32_t crc = CRC32_INIT;
     PRL_PARAMS_IMAGE_HEADER header;
-    uint32_t crc;
     if (!read_header(fd, &header, &crc)) {
         return FILE_ERR;
     }
     if (!validate_header(&header, st.st_size)) {
         return FMT_ERR;
     }
-    return init_shared(fd, &header, st.st_size, crc);
+    PRL_PARAMS_CONTEXT_T *ctx;
+    PRL_MGR_STATUS_T status = create_shared(&header, &ctx);
+    if (status != PRL_MGR_OK) {
+        return status;
+    }
+
+    status = load_sections(fd, &header, (uint32_t)st.st_size, ctx, &crc);
+    if (status == PRL_MGR_OK && (crc ^ UINT32_MAX) != header.crc) {
+        status = FMT_ERR;
+    }
+    if (status == PRL_MGR_OK && !set_envp(0, PRL_PARAMS_CTX_ENV_NAME, ctx)) {
+        status = PRL_MGR_ERR_ENV;
+    }
+
+    /* После публикации регион остаётся доступен потребителям. */
+    if (status != PRL_MGR_OK && ose_mm_free((OSADDRESS)(uintptr_t)ctx) != 0) {
+        status = PRL_MGR_ERR_FREE;
+    }
+    return status;
 }
