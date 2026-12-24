@@ -6,8 +6,8 @@
 typedef enum {
     PRL_MGR_OK = 0,
     PRL_MGR_ALREADY_LOADED,      /* В этом экземпляре менеджера уже был успех. */
-    PRL_MGR_LOADED_CLOSE_ERROR,  /* ENV опубликован, но close() сообщил ошибку. */
-    FILE_ERR,  /* Открытие, fstat, чтение или преждевременный EOF. */
+    PRL_MGR_LOADED_CLOSE_ERROR,  /* Сохранён для совместимости, больше не возвращается. */
+    FILE_ERR,  /* Открытие, fstat, чтение, преждевременный EOF или close. */
     FMT_ERR,   /* Заголовок, границы параметров или CRC. */
     PRL_MGR_ERR_MEMORY,
     PRL_MGR_ERR_ENV,

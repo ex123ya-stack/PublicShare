@@ -95,7 +95,8 @@ int __wrap_close(int fd)
 {
     ++close_calls;
     int rc = __real_close(fd);
-    if (is_case("close") || is_case("io_close")) {
+    if (is_case("close") || is_case("io_close") || is_case("free_close") ||
+        (is_case("retry_close") && close_calls == 1U)) {
         errno = EIO;
         rc = -1;
     }
@@ -134,7 +135,7 @@ mm_status_t ose_mm_free(OSADDRESS addr)
         assert(base == allocation);
     }
     ++free_calls;
-    if (is_case("free_align") || is_case("free_env")) {
+    if (is_case("free_align") || is_case("free_env") || is_case("free_close")) {
         return 1;
     }
     free(allocation);
@@ -144,11 +145,12 @@ mm_status_t ose_mm_free(OSADDRESS addr)
 
 OSBOOLEAN set_envp(int pid, const char *name, void *value)
 {
+    assert(close_calls == alloc_calls);
     ++env_calls;
     struct stat file_info;
     assert(stat("params.bin", &file_info) == 0);
     /* Ровно один проход на каждую попытку, даже при обратном порядке. */
-    assert(bytes_read == (size_t)file_info.st_size * env_calls);
+    assert(bytes_read == (size_t)file_info.st_size * alloc_calls);
     assert(pid == 0);
     assert(strcmp(name, PRL_PARAMS_CTX_ENV_NAME) == 0);
     assert(value == allocation);
@@ -200,6 +202,15 @@ int main(int argc, char **argv)
         /* При полном чтении нужны только заголовок и две секции. */
         assert(read_calls == 3U);
     }
+    if (is_case("retry_close")) {
+        assert(rc == FILE_ERR && allocation == NULL && published == NULL);
+        assert(env_calls == 0U && free_calls == 1U);
+        assert(prl_mgr_params_init() == PRL_MGR_OK);
+        assert(close_calls == 2U && alloc_calls == 2U && free_calls == 1U);
+        assert(env_calls == 1U && published != NULL && published == allocation);
+        free(allocation);
+        return 0;
+    }
     if (is_case("retry")) {
         /* Ошибка публикации оставляет менеджер в состоянии до загрузки. */
         assert(rc == PRL_MGR_ERR_ENV && allocation == NULL && published == NULL);
@@ -217,7 +228,7 @@ int main(int argc, char **argv)
         assert(rc == FILE_ERR);
     } else if (strncmp(scenario, "bad_", 4U) == 0) {
         assert(rc == FMT_ERR && alloc_calls == 0U);
-    } else if (is_case("free_align") || is_case("free_env")) {
+    } else if (is_case("free_align") || is_case("free_env") || is_case("free_close")) {
         assert(rc == PRL_MGR_ERR_FREE && published == NULL);
         assert(alloc_calls == 1U && free_calls == 1U && allocation != NULL);
         assert(env_calls == (is_case("free_env") ? 1U : 0U));
@@ -229,6 +240,8 @@ int main(int argc, char **argv)
         assert(rc == FILE_ERR);
     } else if (is_case("eof") || is_case("desc_eof") || is_case("eof_tail")) {
         assert(rc == FILE_ERR);
+    } else if (is_case("close")) {
+        assert(rc == FILE_ERR && alloc_calls == 1U && free_calls == 1U);
     } else if (is_case("env")) {
         assert(rc == PRL_MGR_ERR_ENV);
     } else if (is_case("slice")) {
@@ -236,7 +249,7 @@ int main(int argc, char **argv)
     } else if (strncmp(scenario, "crc_", 4U) == 0) {
         assert(rc == FMT_ERR);
     } else {
-        assert(rc == (is_case("close") ? PRL_MGR_LOADED_CLOSE_ERROR : PRL_MGR_OK));
+        assert(rc == PRL_MGR_OK);
         assert(published != NULL && published == allocation);
         assert(prl_mgr_params_init() == PRL_MGR_ALREADY_LOADED);
         assert(close_calls == 1U);

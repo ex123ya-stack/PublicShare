@@ -7,6 +7,7 @@
 #include <ose.h>
 #include <ose_spi/checksum.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -14,6 +15,11 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+/* Путь можно задать при сборке, например -DPRL_PARAMS_PATH='"/bin/params.bin"'. */
+#ifndef PRL_PARAMS_PATH
+#define PRL_PARAMS_PATH "params.bin"
+#endif
 
 #define REGION_ALIGN 4096U
 
@@ -183,7 +189,20 @@ static PRL_MGR_STATUS_T create_shared(const PRL_PARAMS_IMAGE_HEADER *h,
     return PRL_MGR_OK;
 }
 
-PRL_MGR_STATUS_T prl_manager_load_params(int fd)
+/* Контекст расположен в начале региона. При неудачном откате сообщаем
+ * об оставшемся выделении, иначе сохраняем исходную ошибку. */
+static PRL_MGR_STATUS_T release_unpublished(PRL_PARAMS_CONTEXT_T *ctx,
+                                            PRL_MGR_STATUS_T reason)
+{
+    if (ose_mm_free((OSADDRESS)(uintptr_t)ctx) != 0) {
+        return PRL_MGR_ERR_FREE;
+    }
+    return reason;
+}
+
+/* Файл принадлежит вызывающей функции. Передаём ей регион только
+ * после загрузки всех секций и проверки CRC. */
+static PRL_MGR_STATUS_T load_params(int fd, PRL_PARAMS_CONTEXT_T **out)
 {
     struct stat st;
     int rc;
@@ -212,13 +231,40 @@ PRL_MGR_STATUS_T prl_manager_load_params(int fd)
     if (status == PRL_MGR_OK && (crc ^ UINT32_MAX) != header.crc) {
         status = FMT_ERR;
     }
-    if (status == PRL_MGR_OK && !set_envp(0, PRL_PARAMS_CTX_ENV_NAME, ctx)) {
-        status = PRL_MGR_ERR_ENV;
+    if (status != PRL_MGR_OK) {
+        return release_unpublished(ctx, status);
     }
 
-    /* После публикации регион остаётся доступен потребителям. */
-    if (status != PRL_MGR_OK && ose_mm_free((OSADDRESS)(uintptr_t)ctx) != 0) {
-        status = PRL_MGR_ERR_FREE;
+    *out = ctx;
+    return PRL_MGR_OK;
+}
+
+PRL_MGR_STATUS_T prl_mgr_init_params(void)
+{
+    int fd;
+    do {
+        fd = open(PRL_PARAMS_PATH, O_RDONLY);
+    } while ((fd < 0) && (errno == EINTR));
+    if (fd < 0) {
+        return FILE_ERR;
     }
-    return status;
+
+    PRL_PARAMS_CONTEXT_T *ctx;
+    const PRL_MGR_STATUS_T status = load_params(fd, &ctx);
+
+    /* Закрываем один раз даже при ошибке загрузки. В этом случае
+     * загрузчик уже выполнил откат и не передал нам контекст. */
+    const int close_status = close(fd);
+    if (status != PRL_MGR_OK) {
+        return status;
+    }
+    if (close_status != 0) {
+        return release_unpublished(ctx, FILE_ERR);
+    }
+
+    /* После успешной публикации регион может использоваться другими модулями. */
+    if (!set_envp(0, PRL_PARAMS_CTX_ENV_NAME, ctx)) {
+        return release_unpublished(ctx, PRL_MGR_ERR_ENV);
+    }
+    return PRL_MGR_OK;
 }

@@ -50,7 +50,8 @@ def cases():
     yield "large", image(sys.byteorder, size=40000)
     yield "align1", image(sys.byteorder, align=1)
     for name in ("normal", "short", "nomem", "zero_addr", "misaligned",
-                 "free_align", "free_env", "io", "eof", "env", "retry", "close",
+                 "free_align", "free_env", "free_close", "retry_close",
+                  "io", "eof", "env", "retry", "close",
                  "open_intr", "stat_intr", "stat_error", "io_close", "desc_eof"):
         yield name, valid
 
