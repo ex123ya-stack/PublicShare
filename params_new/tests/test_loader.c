@@ -1,7 +1,7 @@
 /* Каждый тест запускается в своём процессе из run.py. Реальные open/read/fstat
  * работают с файлом, который независимо от C-кода сформировал Python. */
 #include "params-lib-manager.h"
-#include "params-lib-internal.h"
+#include "params-lib-param-internal.h"
 #include <ose.h>
 
 #include <assert.h>
@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 
 static const char *scenario;
+static const char *image_path;
 static PRL_PARAMS_CONTEXT_T *published;
 static void *allocation;
 static size_t region_bytes;
@@ -35,6 +36,7 @@ int __real_open(const char *path, int flags, ...);
 int __wrap_open(const char *path, int flags, ...)
 {
     assert(flags == O_RDONLY);
+    assert(strcmp(path, image_path) == 0);
     ++open_calls;
     if (is_case("open_intr") && (open_calls == 1U)) {
         errno = EINTR;
@@ -71,7 +73,7 @@ ssize_t __wrap_read(int fd, void *buffer, size_t size)
             size = 3U;
         }
     }
-    if (((read_calls == 3U) && (is_case("io") || is_case("io_close"))) ||
+    if (((read_calls == 3U) && (is_case("io") || is_case("io_close") || is_case("io_close_free"))) ||
         (is_case("io_gap") && (bytes_read > 47U))) {
         errno = EIO;
         return -1;
@@ -95,7 +97,7 @@ int __wrap_close(int fd)
 {
     ++close_calls;
     int rc = __real_close(fd);
-    if (is_case("close") || is_case("io_close") || is_case("free_close") ||
+    if (is_case("io_close_free") || is_case("close") || is_case("io_close") || is_case("free_close") ||
         (is_case("retry_close") && close_calls == 1U)) {
         errno = EIO;
         rc = -1;
@@ -135,7 +137,8 @@ mm_status_t ose_mm_free(OSADDRESS addr)
         assert(base == allocation);
     }
     ++free_calls;
-    if (is_case("free_align") || is_case("free_env") || is_case("free_close")) {
+    if (is_case("io_close_free") || is_case("free_align") ||
+        is_case("free_env") || is_case("free_close")) {
         return 1;
     }
     free(allocation);
@@ -148,7 +151,7 @@ OSBOOLEAN set_envp(int pid, const char *name, void *value)
     assert(close_calls == alloc_calls);
     ++env_calls;
     struct stat file_info;
-    assert(stat("params.bin", &file_info) == 0);
+    assert(stat(image_path, &file_info) == 0);
     /* Ровно один проход на каждую попытку, даже при обратном порядке. */
     assert(bytes_read == (size_t)file_info.st_size * alloc_calls);
     assert(pid == 0);
@@ -194,18 +197,21 @@ OSBOOLEAN set_envp(int pid, const char *name, void *value)
 
 int main(int argc, char **argv)
 {
-    assert(argc == 2);
+    assert(argc == 3);
     scenario = argv[1];
-    const PRL_MGR_STATUS_T rc = prl_mgr_params_init();
+    const int legacy = strcmp(argv[2], "legacy") == 0;
+    image_path = legacy ? "params.bin" : "alternate.bin";
+    const PRL_MGR_STATUS_T rc = legacy ? (PRL_MGR_STATUS_T)prl_mgr_params_init()
+                                       : prl_mgr_init_params(image_path);
     assert(close_calls == (is_case("missing") ? 0U : 1U));
     if (is_case("normal") || is_case("one") || is_case("many")) {
         /* При полном чтении нужны только заголовок и две секции. */
         assert(read_calls == 3U);
     }
     if (is_case("retry_close")) {
-        assert(rc == FILE_ERR && allocation == NULL && published == NULL);
+        assert(rc == (legacy ? FILE_ERR : PRL_MGR_ERR_FILE_CLOSE) && allocation == NULL && published == NULL);
         assert(env_calls == 0U && free_calls == 1U);
-        assert(prl_mgr_params_init() == PRL_MGR_OK);
+        assert(prl_mgr_init_params(image_path) == PRL_MGR_OK);
         assert(close_calls == 2U && alloc_calls == 2U && free_calls == 1U);
         assert(env_calls == 1U && published != NULL && published == allocation);
         free(allocation);
@@ -213,8 +219,8 @@ int main(int argc, char **argv)
     }
     if (is_case("retry")) {
         /* Ошибка публикации оставляет менеджер в состоянии до загрузки. */
-        assert(rc == PRL_MGR_ERR_ENV && allocation == NULL && published == NULL);
-        assert(prl_mgr_params_init() == PRL_MGR_OK);
+        assert(rc == (legacy ? PRL_MGR_ERR_ENV : PRL_MGR_ERR_ENV_SET) && allocation == NULL && published == NULL);
+        assert(prl_mgr_init_params(image_path) == PRL_MGR_OK);
         assert(close_calls == 2U);
         assert(published != NULL && published == allocation);
         assert(alloc_calls == 2U && env_calls == 2U && free_calls == 1U);
@@ -223,35 +229,52 @@ int main(int argc, char **argv)
     }
     if (is_case("missing") || is_case("stat_error")) {
         assert(read_calls == 0U && alloc_calls == 0U);
-        assert(rc == FILE_ERR);
+        const PRL_MGR_STATUS_T error = is_case("missing") ? PRL_MGR_ERR_FILE_OPEN
+                                                         : PRL_MGR_ERR_FILE_STAT;
+        assert(rc == (legacy ? FILE_ERR : error));
     } else if (is_case("header_eof")) {
-        assert(rc == FILE_ERR);
+        assert(rc == (legacy ? FILE_ERR : PRL_MGR_ERR_FILE_READ));
     } else if (strncmp(scenario, "bad_", 4U) == 0) {
-        assert(rc == FMT_ERR && alloc_calls == 0U);
-    } else if (is_case("free_align") || is_case("free_env") || is_case("free_close")) {
-        assert(rc == PRL_MGR_ERR_FREE && published == NULL);
+        assert(rc == (legacy ? FMT_ERR : PRL_MGR_ERR_FORMAT) && alloc_calls == 0U);
+    } else if (is_case("io_close_free") || is_case("free_align") ||
+        is_case("free_env") || is_case("free_close")) {
+        PRL_MGR_STATUS_T errors = PRL_MGR_ERR_MM_FREE;
+        if (is_case("free_align")) {
+            errors |= PRL_MGR_ERR_MM_ALLOC;
+        } else if (is_case("free_env")) {
+            errors |= PRL_MGR_ERR_ENV_SET;
+        } else {
+            errors |= PRL_MGR_ERR_FILE_CLOSE;
+            if (is_case("io_close_free")) {
+                errors |= PRL_MGR_ERR_FILE_READ;
+            }
+        }
+        assert(rc == (legacy ? PRL_MGR_ERR_FREE : errors) && published == NULL);
         assert(alloc_calls == 1U && free_calls == 1U && allocation != NULL);
         assert(env_calls == (is_case("free_env") ? 1U : 0U));
         free(allocation); /* Убираем имитацию утечки после проверки. */
         return 0;
     } else if (is_case("zero_addr") || is_case("nomem") || is_case("misaligned")) {
-        assert(rc == PRL_MGR_ERR_MEMORY);
-    } else if (is_case("io") || is_case("io_close") || is_case("io_gap")) {
-        assert(rc == FILE_ERR);
+        assert(rc == (legacy ? PRL_MGR_ERR_MEMORY : PRL_MGR_ERR_MM_ALLOC));
+    } else if (is_case("io_close")) {
+        assert(rc == (legacy ? FILE_ERR : (PRL_MGR_ERR_FILE_READ | PRL_MGR_ERR_FILE_CLOSE)));
+    } else if (is_case("io") || is_case("io_gap")) {
+        assert(rc == (legacy ? FILE_ERR : PRL_MGR_ERR_FILE_READ));
     } else if (is_case("eof") || is_case("desc_eof") || is_case("eof_tail")) {
-        assert(rc == FILE_ERR);
+        assert(rc == (legacy ? FILE_ERR : PRL_MGR_ERR_FILE_READ));
     } else if (is_case("close")) {
-        assert(rc == FILE_ERR && alloc_calls == 1U && free_calls == 1U);
+        assert(rc == (legacy ? FILE_ERR : PRL_MGR_ERR_FILE_CLOSE) && alloc_calls == 1U && free_calls == 1U);
     } else if (is_case("env")) {
-        assert(rc == PRL_MGR_ERR_ENV);
+        assert(rc == (legacy ? PRL_MGR_ERR_ENV : PRL_MGR_ERR_ENV_SET));
     } else if (is_case("slice")) {
-        assert(rc == FMT_ERR && alloc_calls == 1U);
+        assert(rc == (legacy ? FMT_ERR : PRL_MGR_ERR_FORMAT) && alloc_calls == 1U);
     } else if (strncmp(scenario, "crc_", 4U) == 0) {
-        assert(rc == FMT_ERR);
+        assert(rc == (legacy ? FMT_ERR : PRL_MGR_ERR_CRC));
     } else {
         assert(rc == PRL_MGR_OK);
         assert(published != NULL && published == allocation);
         assert(prl_mgr_params_init() == PRL_MGR_ALREADY_LOADED);
+        assert(prl_mgr_init_params(image_path) == PRL_MGR_ALREADY_LOADED);
         assert(close_calls == 1U);
         assert(alloc_calls == 1U && env_calls == 1U && free_calls == 0U);
         free(allocation); /* Конец тестового процесса, потребителей нет. */

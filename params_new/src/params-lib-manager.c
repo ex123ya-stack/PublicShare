@@ -6,26 +6,31 @@
 #include <stdbool.h>
 #include <unistd.h>
 
-PRL_MGR_STATUS_T prl_mgr_params_init(void)
+/* Единственная точка настройки общей памяти OSE для загрузчиков. */
+PRL_MGR_STATUS_T prl_mgr_alloc_shared(size_t size, OSADDRESS *addr)
 {
-    /* Флаг защищает от повторного вызова одним диспетчером. Конкурентный
-     * запуск нескольких инициализаторов в этот контракт не входит. */
-    static bool published = false;
-    if (published) {
-        return PRL_MGR_ALREADY_LOADED;
+    mm_status_t status = 0;
+    const OSADDRESS region = ose_mmap(PRL_PARAMS_REGION, 0UL, size,
+                                      PRL_PARAMS_ACCESS, PRL_PARAMS_OPTIONS, &status);
+    if ((status != 0) || (region == 0UL)) {
+        return PRL_MGR_ERR_MM_ALLOC;
     }
 
-    const PRL_MGR_STATUS_T status = prl_mgr_init_params();
-    if (status == PRL_MGR_OK) {
-        published = true;
+    *addr = region;
+    return PRL_MGR_OK;
+}
+
+PRL_MGR_STATUS_T prl_mgr_free_shared(OSADDRESS addr)
+{
+    if ((addr != 0UL) && (ose_mm_free(addr) != 0)) {
+        return PRL_MGR_ERR_MM_FREE;
     }
-    return status;
+    return PRL_MGR_OK;
 }
 
 /* Короткое чтение допустимо. Ноль до конца запроса означает обрыв файла. */
-bool prl_read_exact(int fd, void *dst, size_t size)
+bool prl_mgr_read_exact(int fd, unsigned char *out, size_t size)
 {
-    unsigned char *out = dst;
     while (size != 0U) {
         const size_t count = (size > (size_t)SSIZE_MAX) ? (size_t)SSIZE_MAX : size;
         const ssize_t n = read(fd, out, count);
@@ -43,4 +48,3 @@ bool prl_read_exact(int fd, void *dst, size_t size)
     }
     return true;
 }
-

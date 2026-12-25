@@ -52,7 +52,7 @@ def cases():
     for name in ("normal", "short", "nomem", "zero_addr", "misaligned",
                  "free_align", "free_env", "free_close", "retry_close",
                   "io", "eof", "env", "retry", "close",
-                 "open_intr", "stat_intr", "stat_error", "io_close", "desc_eof"):
+                 "open_intr", "stat_intr", "stat_error", "io_close", "io_close_free", "desc_eof"):
         yield name, valid
 
     for name, pos in (("crc_header", 20), ("crc_desc", 37), ("crc_gap", 24),
@@ -86,12 +86,13 @@ def cases():
 def main():
     binary = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory() as work:
-        path = Path(work) / "params.bin"
-        for number, (name, content) in enumerate(cases(), 1):
-            if content is not None:
-                path.write_bytes(content)
-            subprocess.run([binary, name], cwd=work, check=True)
-        print(f"OK: {number} loader scenarios ({sys.byteorder}-endian host)")
+        for api, filename in (("legacy", "params.bin"), ("mask", "alternate.bin")):
+            path = Path(work) / filename
+            for number, (name, content) in enumerate(cases(), 1):
+                if content is not None:
+                    path.write_bytes(content)
+                subprocess.run([binary, name, api], cwd=work, check=True)
+            print(f"OK: {number} {api} scenarios ({sys.byteorder}-endian host)")
 
         # Проверяем CLI упаковщика независимо от порядка байтов хоста.
         source = Path(work) / "params.raw"

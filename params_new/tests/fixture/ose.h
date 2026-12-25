@@ -4,7 +4,7 @@
 /* Только для тестов без OSE SDK. */
 #include <stddef.h>
 #include <stdint.h>
-typedef uintptr_t OSADDRESS;
+typedef unsigned long OSADDRESS;
 typedef uint32_t U32;
 typedef int mm_status_t;
 #define PRL_PARAMS_REGION "test-region"

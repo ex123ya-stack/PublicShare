@@ -1,5 +1,5 @@
 #include "params-lib-manager.h"
-#include "params-lib-internal.h"
+#include "params-lib-param-internal.h"
 #include "prl-param-ids.h"
 #include "prl-param-defaults.h"
 #include <ose.h>

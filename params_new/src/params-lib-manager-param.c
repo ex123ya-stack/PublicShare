@@ -2,7 +2,7 @@
  * типы параметров. Восстановление из NVM выполняется отдельно. */
 #include "params-lib-manager-internal.h"
 #include "params-lib-param-image.h"
-#include "params-lib-internal.h"
+#include "params-lib-param-internal.h"
 
 #include <ose.h>
 #include <ose_spi/checksum.h>
@@ -23,6 +23,13 @@
 
 #define REGION_ALIGN 4096U
 
+/* Временное состояние одной попытки. В ENV передаётся только ctx.
+ * addr сохраняется с момента выделения до публикации или отката. */
+typedef struct {
+    OSADDRESS addr;
+    PRL_PARAMS_CONTEXT_T *ctx;
+} SHARED_T;
+
 /* При этих ограничениях таблица даже с максимальным числом ID и
  * отступами помещается в size_t. Размер самих данных проверяем отдельно. */
 _Static_assert(SIZE_MAX >= UINT32_MAX, "Need 32-bit size_t");
@@ -32,7 +39,7 @@ _Static_assert(sizeof(PRL_PARAM_DESC_T) <= REGION_ALIGN &&
 
 static bool read_header(int fd, PRL_PARAMS_IMAGE_HEADER *header, uint32_t *crc)
 {
-    if (!prl_read_exact(fd, header, sizeof(*header))) {
+    if (!prl_mgr_read_exact(fd, (unsigned char *)header, sizeof(*header))) {
         return false;
     }
     /* Последнее поле содержит ожидаемую CRC. Пропускаем его целиком. */
@@ -70,7 +77,7 @@ static bool load_data(int fd, unsigned char *dst, size_t size, uint32_t *crc)
 {
     while (size != 0U) {
         const size_t n = size > INT_MAX ? INT_MAX : size;
-        if (!prl_read_exact(fd, dst, n)) {
+        if (!prl_mgr_read_exact(fd, dst, n)) {
             return false;
         }
         *crc = ose_crc32(*crc, dst, (int)n);
@@ -99,7 +106,7 @@ static PRL_MGR_STATUS_T load_descs(int fd, PRL_PARAMS_CONTEXT_T *ctx,
 {
     unsigned char *raw = (unsigned char *)ctx->descs;
     if (!load_data(fd, raw, ctx->desc_count * sizeof(PRL_PARAM_IMAGE_DESC_T), crc)) {
-        return FILE_ERR;
+        return PRL_MGR_ERR_FILE_READ;
     }
 
     /* Расширяем с конца, чтобы сохранить ещё не прочитанные записи. */
@@ -108,7 +115,7 @@ static PRL_MGR_STATUS_T load_descs(int fd, PRL_PARAMS_CONTEXT_T *ctx,
         PRL_PARAM_IMAGE_DESC_T src;
         memcpy(&src, raw + id * sizeof(src), sizeof(src));
         if (src.offset > data_size || src.size > data_size - src.offset) {
-            return FMT_ERR;
+            return PRL_MGR_ERR_FORMAT;
         }
         ctx->descs[id] = (PRL_PARAM_DESC_T){
             .offset = src.offset,
@@ -129,7 +136,7 @@ static PRL_MGR_STATUS_T load_sections(int fd, const PRL_PARAMS_IMAGE_HEADER *h,
         const bool descs = (i == 0U) ? descs_first : !descs_first;
         const size_t offset = descs ? h->desc_offset : h->data_offset;
         if (!read_padding(fd, offset - end, crc)) {
-            return FILE_ERR;
+            return PRL_MGR_ERR_FILE_READ;
         }
 
         if (descs) {
@@ -140,131 +147,136 @@ static PRL_MGR_STATUS_T load_sections(int fd, const PRL_PARAMS_IMAGE_HEADER *h,
             end = offset + h->desc_count * sizeof(PRL_PARAM_IMAGE_DESC_T);
         } else {
             if (!load_data(fd, ctx->data, h->data_size, crc)) {
-                return FILE_ERR;
+                return PRL_MGR_ERR_FILE_READ;
             }
             end = offset + h->data_size;
         }
     }
-    return read_padding(fd, (size_t)file_size - end, crc) ? PRL_MGR_OK : FILE_ERR;
-}
-
-static size_t align_up(size_t value, size_t alignment)
-{
-    const size_t mask = alignment - 1U;
-    return (value + mask) & ~mask;
+    return read_padding(fd, (size_t)file_size - end, crc) ? PRL_MGR_OK : PRL_MGR_ERR_FILE_READ;
 }
 
 static PRL_MGR_STATUS_T create_shared(const PRL_PARAMS_IMAGE_HEADER *h,
-                                      PRL_PARAMS_CONTEXT_T **out)
+                                      SHARED_T *shared)
 {
     /* В RAM всегда идут контекст, рабочие дескрипторы, данные. */
-    const size_t descs_offset = align_up(sizeof(PRL_PARAMS_CONTEXT_T),
-                                         _Alignof(PRL_PARAM_DESC_T));
+    const size_t descs_offset = prl_mgr_align_up(
+        sizeof(PRL_PARAMS_CONTEXT_T), _Alignof(PRL_PARAM_DESC_T));
     const size_t descs_end = descs_offset + h->desc_count * sizeof(PRL_PARAM_DESC_T);
-    const size_t data_offset = align_up(descs_end, h->data_align);
+    const size_t data_offset = prl_mgr_align_up(descs_end, h->data_align);
     if (h->data_size > SIZE_MAX - data_offset) {
-        return FMT_ERR;
+        return PRL_MGR_ERR_FORMAT;
     }
 
     const size_t total_size = data_offset + h->data_size;
-    mm_status_t mm_status = 0;
-    const OSADDRESS addr = ose_mmap(PRL_PARAMS_REGION, (OSADDRESS)0, total_size,
-                                    PRL_PARAMS_ACCESS, PRL_PARAMS_OPTIONS, &mm_status);
-    if (mm_status != 0 || addr == (OSADDRESS)0) {
-        return PRL_MGR_ERR_MEMORY;
+    const PRL_MGR_STATUS_T status = prl_mgr_alloc_shared(total_size, &shared->addr);
+    if (status != PRL_MGR_OK) {
+        return status;
     }
 
-    /* Проверка контракта OSE до первого типизированного доступа. */
-    if ((uintptr_t)addr % REGION_ALIGN != 0U) {
-        return ose_mm_free(addr) == 0 ? PRL_MGR_ERR_MEMORY : PRL_MGR_ERR_FREE;
+    /* Проверяем базу до первого обращения к типизированным данным. */
+    if ((shared->addr % REGION_ALIGN) != 0UL) {
+        return PRL_MGR_ERR_MM_ALLOC;
     }
 
-    unsigned char *base = (unsigned char *)(uintptr_t)addr;
-    PRL_PARAMS_CONTEXT_T *ctx = (PRL_PARAMS_CONTEXT_T *)base;
-    ctx->descs = (PRL_PARAM_DESC_T *)(base + descs_offset);
-    ctx->data = base + data_offset;
+    PRL_PARAMS_CONTEXT_T *ctx = (PRL_PARAMS_CONTEXT_T *)shared->addr;
+    ctx->descs = (PRL_PARAM_DESC_T *)(shared->addr + descs_offset);
+    ctx->data = (uint8_t *)(shared->addr + data_offset);
     ctx->desc_count = h->desc_count;
-
-    *out = ctx;
+    shared->ctx = ctx;
     return PRL_MGR_OK;
 }
 
-/* Контекст расположен в начале региона. При неудачном откате сообщаем
- * об оставшемся выделении, иначе сохраняем исходную ошибку. */
-static PRL_MGR_STATUS_T release_unpublished(PRL_PARAMS_CONTEXT_T *ctx,
-                                            PRL_MGR_STATUS_T reason)
-{
-    if (ose_mm_free((OSADDRESS)(uintptr_t)ctx) != 0) {
-        return PRL_MGR_ERR_FREE;
-    }
-    return reason;
-}
-
-/* Файл принадлежит вызывающей функции. Передаём ей регион только
- * после загрузки всех секций и проверки CRC. */
-static PRL_MGR_STATUS_T load_params(int fd, PRL_PARAMS_CONTEXT_T **out)
+/* Владельцем файла и региона на всех путях остаётся prl_mgr_init_params(). */
+static PRL_MGR_STATUS_T load_params(int fd, SHARED_T *shared)
 {
     struct stat st;
     int rc;
     do {
         rc = fstat(fd, &st);
     } while (rc < 0 && errno == EINTR);
-    if (rc < 0 || !S_ISREG(st.st_mode)) {
-        return FILE_ERR;
+    if ((rc < 0) || !S_ISREG(st.st_mode)) {
+        return PRL_MGR_ERR_FILE_STAT;
     }
 
     uint32_t crc = CRC32_INIT;
     PRL_PARAMS_IMAGE_HEADER header;
     if (!read_header(fd, &header, &crc)) {
-        return FILE_ERR;
+        return PRL_MGR_ERR_FILE_READ;
     }
     if (!validate_header(&header, st.st_size)) {
-        return FMT_ERR;
+        return PRL_MGR_ERR_FORMAT;
     }
-    PRL_PARAMS_CONTEXT_T *ctx;
-    PRL_MGR_STATUS_T status = create_shared(&header, &ctx);
+    PRL_MGR_STATUS_T status = create_shared(&header, shared);
     if (status != PRL_MGR_OK) {
         return status;
     }
 
-    status = load_sections(fd, &header, (uint32_t)st.st_size, ctx, &crc);
-    if (status == PRL_MGR_OK && (crc ^ UINT32_MAX) != header.crc) {
-        status = FMT_ERR;
+    status = load_sections(fd, &header, (uint32_t)st.st_size, shared->ctx, &crc);
+    if ((status == PRL_MGR_OK) && ((crc ^ UINT32_MAX) != header.crc)) {
+        return PRL_MGR_ERR_CRC;
     }
-    if (status != PRL_MGR_OK) {
-        return release_unpublished(ctx, status);
+    return status;
+}
+
+PRL_MGR_STATUS_T prl_mgr_init_params(const char *path)
+{
+    /* Оба входа используют один флаг. Параллельная инициализация запрещена. */
+    static bool published = false;
+    if (published) {
+        return PRL_MGR_ALREADY_LOADED;
+    }
+    if (path == NULL) {
+        return PRL_MGR_ERR_FILE_OPEN;
     }
 
-    *out = ctx;
+    int fd;
+    do {
+        fd = open(path, O_RDONLY);
+    } while ((fd < 0) && (errno == EINTR));
+    if (fd < 0) {
+        return PRL_MGR_ERR_FILE_OPEN;
+    }
+
+    SHARED_T shared = {0};
+    PRL_MGR_STATUS_T status = load_params(fd, &shared);
+    if (close(fd) != 0) {
+        status |= PRL_MGR_ERR_FILE_CLOSE;
+    }
+
+    /* При отказе set_envp() адрес не должен стать видимым потребителям. */
+    if ((status == PRL_MGR_OK) && !set_envp(0, PRL_PARAMS_CTX_ENV_NAME, shared.ctx)) {
+        status = PRL_MGR_ERR_ENV_SET;
+    }
+    if (status != PRL_MGR_OK) {
+        return status | prl_mgr_free_shared(shared.addr);
+    }
+
+    published = true;
     return PRL_MGR_OK;
 }
 
-PRL_MGR_STATUS_T prl_mgr_init_params(void)
+/* Для старого диспетчера сохраняем приоритет ошибки отката, затем загрузки.
+ * Ошибка закрытия влияет на результат, только если загрузка удалась. */
+PRL_MGR_LEGACY_STATUS_T prl_mgr_params_init(void)
 {
-    int fd;
-    do {
-        fd = open(PRL_PARAMS_PATH, O_RDONLY);
-    } while ((fd < 0) && (errno == EINTR));
-    if (fd < 0) {
-        return FILE_ERR;
+    const PRL_MGR_STATUS_T status = prl_mgr_init_params(PRL_PARAMS_PATH);
+    if (status == PRL_MGR_OK) {
+        return PRL_MGR_LEGACY_OK;
     }
-
-    PRL_PARAMS_CONTEXT_T *ctx;
-    const PRL_MGR_STATUS_T status = load_params(fd, &ctx);
-
-    /* Закрываем один раз даже при ошибке загрузки. В этом случае
-     * загрузчик уже выполнил откат и не передал нам контекст. */
-    const int close_status = close(fd);
-    if (status != PRL_MGR_OK) {
-        return status;
+    if (status == PRL_MGR_ALREADY_LOADED) {
+        return PRL_MGR_LEGACY_ALREADY_LOADED;
     }
-    if (close_status != 0) {
-        return release_unpublished(ctx, FILE_ERR);
+    if ((status & PRL_MGR_ERR_MM_FREE) != 0U) {
+        return PRL_MGR_ERR_FREE;
     }
-
-    /* После успешной публикации регион может использоваться другими модулями. */
-    if (!set_envp(0, PRL_PARAMS_CTX_ENV_NAME, ctx)) {
-        return release_unpublished(ctx, PRL_MGR_ERR_ENV);
+    if ((status & PRL_MGR_ERR_ENV_SET) != 0U) {
+        return PRL_MGR_ERR_ENV;
     }
-    return PRL_MGR_OK;
+    if ((status & PRL_MGR_ERR_MM_ALLOC) != 0U) {
+        return PRL_MGR_ERR_MEMORY;
+    }
+    if ((status & (PRL_MGR_ERR_FORMAT | PRL_MGR_ERR_CRC)) != 0U) {
+        return FMT_ERR;
+    }
+    return FILE_ERR;
 }
