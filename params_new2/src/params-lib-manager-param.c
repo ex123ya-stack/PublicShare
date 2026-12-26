@@ -70,9 +70,13 @@ static PRL_MGR_STATUS_T alloc_context(const PRL_PARAMS_IMAGE_HEADER *h,
     return PRL_MGR_OK;
 }
 
-static PRL_MGR_STATUS_T init_descs(PRL_PARAMS_CONTEXT_T *ctx, size_t data_size)
+static PRL_MGR_STATUS_T load_descs(PRL_MGR_LOAD_STATE_T *state,
+                                  PRL_PARAMS_CONTEXT_T *ctx, size_t data_size)
 {
     unsigned char *raw = (unsigned char *)ctx->descs;
+    if (!prl_mgr_read(state, raw, ctx->desc_count * sizeof(PRL_PARAM_IMAGE_DESC_T))) {
+        return PRL_MGR_ERR_FILE_READ;
+    }
     /* Расширяем с конца, чтобы сохранить ещё не прочитанные записи. */
     for (uint32_t i = ctx->desc_count; i != 0U; --i) {
         const uint32_t id = i - 1U;
@@ -90,31 +94,36 @@ static PRL_MGR_STATUS_T init_descs(PRL_PARAMS_CONTEXT_T *ctx, size_t data_size)
 }
 
 
-static bool read_section(PRL_MGR_LOAD_STATE_T *state, size_t offset,
-                         void *dst, size_t size)
+static PRL_MGR_STATUS_T load_sections(PRL_MGR_LOAD_STATE_T *state,
+                                     const PRL_PARAMS_IMAGE_HEADER *h,
+                                     PRL_PARAMS_CONTEXT_T *ctx)
 {
-    return offset >= state->pos &&
-           prl_mgr_skip(state, offset - state->pos) &&
-           prl_mgr_read(state, dst, size);
-}
-
-static bool load_sections(PRL_MGR_LOAD_STATE_T *state,
-                          const PRL_PARAMS_IMAGE_HEADER *h,
-                          PRL_PARAMS_CONTEXT_T *ctx)
-{
-    const size_t desc_size = h->desc_count * sizeof(PRL_PARAM_IMAGE_DESC_T);
+    PRL_MGR_STATUS_T status;
     if (h->desc_offset < h->data_offset) {
-        if (!read_section(state, h->desc_offset, ctx->descs, desc_size) ||
-            !read_section(state, h->data_offset, ctx->data, h->data_size)) {
-            return false;
+        if (!prl_mgr_skip(state, h->desc_offset - state->pos)) {
+            return PRL_MGR_ERR_FILE_READ;
+        }
+        status = load_descs(state, ctx, h->data_size);
+        if (status != PRL_MGR_OK) {
+            return status;
+        }
+        if (!prl_mgr_skip(state, h->data_offset - state->pos) ||
+            !prl_mgr_read(state, ctx->data, h->data_size)) {
+            return PRL_MGR_ERR_FILE_READ;
         }
     } else {
-        if (!read_section(state, h->data_offset, ctx->data, h->data_size) ||
-            !read_section(state, h->desc_offset, ctx->descs, desc_size)) {
-            return false;
+        if (!prl_mgr_skip(state, h->data_offset - state->pos) ||
+            !prl_mgr_read(state, ctx->data, h->data_size) ||
+            !prl_mgr_skip(state, h->desc_offset - state->pos)) {
+            return PRL_MGR_ERR_FILE_READ;
+        }
+        status = load_descs(state, ctx, h->data_size);
+        if (status != PRL_MGR_OK) {
+            return status;
         }
     }
-    return prl_mgr_skip(state, state->file_size - state->pos);
+    return prl_mgr_skip(state, state->file_size - state->pos)
+        ? PRL_MGR_OK : PRL_MGR_ERR_FILE_READ;
 }
 
 /* Caller owns the allocated context, including on subsequent load failure. */
@@ -136,13 +145,14 @@ static PRL_MGR_STATUS_T load_params(PRL_MGR_LOAD_STATE_T *state,
     if (status != PRL_MGR_OK) {
         return status;
     }
-    if (!load_sections(state, &header, *ctx)) {
-        return PRL_MGR_ERR_FILE_READ;
+    status = load_sections(state, &header, *ctx);
+    if (status != PRL_MGR_OK) {
+        return status;
     }
     if ((state->crc ^ UINT32_MAX) != header.crc) {
         return PRL_MGR_ERR_CRC;
     }
-    return init_descs(*ctx, header.data_size);
+    return PRL_MGR_OK;
 }
 
 PRL_MGR_STATUS_T prl_mgr_init_params(const char *path)
