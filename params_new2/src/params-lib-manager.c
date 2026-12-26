@@ -67,12 +67,12 @@ PRL_MGR_STATUS_T prl_mgr_close(PRL_MGR_LOAD_STATE_T *state)
     return close(fd) == 0 ? PRL_MGR_OK : PRL_MGR_ERR_FILE_CLOSE;
 }
 
-bool prl_mgr_read_raw(PRL_MGR_LOAD_STATE_T *state, void *dst, size_t size)
+PRL_MGR_STATUS_T prl_mgr_read_raw(PRL_MGR_LOAD_STATE_T *state, void *dst, size_t size)
 {
     if (state->pos > state->file_size ||
         size > state->file_size - state->pos ||
         (size != 0U && dst == NULL)) {
-        return false;
+        return PRL_MGR_ERR_FILE_READ;
     }
     unsigned char *out = dst;
     while (size != 0U) {
@@ -82,48 +82,50 @@ bool prl_mgr_read_raw(PRL_MGR_LOAD_STATE_T *state, void *dst, size_t size)
             continue;
         }
         if (n <= 0) {
-            return false;
+            return PRL_MGR_ERR_FILE_READ;
         }
         state->pos += (size_t)n;
         out += (size_t)n;
         size -= (size_t)n;
     }
-    return true;
+    return PRL_MGR_OK;
 }
 
-bool prl_mgr_read(PRL_MGR_LOAD_STATE_T *state, void *dst, size_t size)
+void prl_mgr_update_crc(PRL_MGR_LOAD_STATE_T *state, const void *src, size_t size)
 {
-    if (state->pos > state->file_size ||
-        size > state->file_size - state->pos ||
-        (size != 0U && dst == NULL)) {
-        return false;
-    }
-    unsigned char *out = dst;
+    const unsigned char *buf = src;
     while (size != 0U) {
         const size_t n = size > (size_t)INT_MAX ? (size_t)INT_MAX : size;
-        if (!prl_mgr_read_raw(state, out, n)) {
-            return false;
-        }
-        state->crc = ose_crc32(state->crc, out, (int)n);
-        out += n;
+        state->crc = ose_crc32(state->crc, buf, (int)n);
+        buf += n;
         size -= n;
     }
-    return true;
 }
 
-bool prl_mgr_skip(PRL_MGR_LOAD_STATE_T *state, size_t size)
+PRL_MGR_STATUS_T prl_mgr_read(PRL_MGR_LOAD_STATE_T *state, void *dst, size_t size)
+{
+    PRL_MGR_STATUS_T status = prl_mgr_read_raw(state, dst, size);
+    if (status != PRL_MGR_OK) {
+        return status;
+    }
+    prl_mgr_update_crc(state, dst, size);
+    return PRL_MGR_OK;
+}
+
+PRL_MGR_STATUS_T prl_mgr_skip(PRL_MGR_LOAD_STATE_T *state, size_t size)
 {
     if (state->pos > state->file_size ||
         size > state->file_size - state->pos) {
-        return false;
+        return PRL_MGR_ERR_FILE_READ;
     }
     unsigned char buf[128];
     while (size != 0U) {
         const size_t n = size < sizeof(buf) ? size : sizeof(buf);
-        if (!prl_mgr_read(state, buf, n)) {
-            return false;
+        PRL_MGR_STATUS_T status = prl_mgr_read(state, buf, n);
+        if (status != PRL_MGR_OK) {
+            return status;
         }
         size -= n;
     }
-    return true;
+    return PRL_MGR_OK;
 }

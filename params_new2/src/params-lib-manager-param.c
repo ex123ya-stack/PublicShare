@@ -8,6 +8,17 @@ _Static_assert(SIZE_MAX >= UINT32_MAX, "Need 32-bit size_t");
 _Static_assert(sizeof(PRL_PARAM_DESC_T) >= sizeof(PRL_PARAM_IMAGE_DESC_T),
                "Descriptor ABI");
 
+static PRL_MGR_STATUS_T read_header(PRL_MGR_LOAD_STATE_T *state,
+                                    PRL_PARAMS_IMAGE_HEADER *header)
+{
+    PRL_MGR_STATUS_T status = prl_mgr_read_raw(state, header, sizeof(*header));
+    if (status != PRL_MGR_OK) {
+        return status;
+    }
+    prl_mgr_update_crc(state, header, offsetof(PRL_PARAMS_IMAGE_HEADER, crc));
+    return PRL_MGR_OK;
+}
+
 static bool validate_header(const PRL_PARAMS_IMAGE_HEADER *h, size_t file_size)
 {
     const size_t end = file_size;
@@ -74,8 +85,10 @@ static PRL_MGR_STATUS_T load_descs(PRL_MGR_LOAD_STATE_T *state,
                                   PRL_PARAMS_CONTEXT_T *ctx, size_t data_size)
 {
     unsigned char *raw = (unsigned char *)ctx->descs;
-    if (!prl_mgr_read(state, raw, ctx->desc_count * sizeof(PRL_PARAM_IMAGE_DESC_T))) {
-        return PRL_MGR_ERR_FILE_READ;
+    PRL_MGR_STATUS_T status = prl_mgr_read(
+        state, raw, ctx->desc_count * sizeof(PRL_PARAM_IMAGE_DESC_T));
+    if (status != PRL_MGR_OK) {
+        return status;
     }
     /* Расширяем с конца, чтобы сохранить ещё не прочитанные записи. */
     for (uint32_t i = ctx->desc_count; i != 0U; --i) {
@@ -100,30 +113,41 @@ static PRL_MGR_STATUS_T load_sections(PRL_MGR_LOAD_STATE_T *state,
 {
     PRL_MGR_STATUS_T status;
     if (h->desc_offset < h->data_offset) {
-        if (!prl_mgr_skip(state, h->desc_offset - state->pos)) {
-            return PRL_MGR_ERR_FILE_READ;
+        status = prl_mgr_skip(state, h->desc_offset - state->pos);
+        if (status != PRL_MGR_OK) {
+            return status;
         }
         status = load_descs(state, ctx, h->data_size);
         if (status != PRL_MGR_OK) {
             return status;
         }
-        if (!prl_mgr_skip(state, h->data_offset - state->pos) ||
-            !prl_mgr_read(state, ctx->data, h->data_size)) {
-            return PRL_MGR_ERR_FILE_READ;
+        status = prl_mgr_skip(state, h->data_offset - state->pos);
+        if (status != PRL_MGR_OK) {
+            return status;
+        }
+        status = prl_mgr_read(state, ctx->data, h->data_size);
+        if (status != PRL_MGR_OK) {
+            return status;
         }
     } else {
-        if (!prl_mgr_skip(state, h->data_offset - state->pos) ||
-            !prl_mgr_read(state, ctx->data, h->data_size) ||
-            !prl_mgr_skip(state, h->desc_offset - state->pos)) {
-            return PRL_MGR_ERR_FILE_READ;
+        status = prl_mgr_skip(state, h->data_offset - state->pos);
+        if (status != PRL_MGR_OK) {
+            return status;
+        }
+        status = prl_mgr_read(state, ctx->data, h->data_size);
+        if (status != PRL_MGR_OK) {
+            return status;
+        }
+        status = prl_mgr_skip(state, h->desc_offset - state->pos);
+        if (status != PRL_MGR_OK) {
+            return status;
         }
         status = load_descs(state, ctx, h->data_size);
         if (status != PRL_MGR_OK) {
             return status;
         }
     }
-    return prl_mgr_skip(state, state->file_size - state->pos)
-        ? PRL_MGR_OK : PRL_MGR_ERR_FILE_READ;
+    return prl_mgr_skip(state, state->file_size - state->pos);
 }
 
 /* Caller owns the allocated context, including on subsequent load failure. */
@@ -134,14 +158,14 @@ static PRL_MGR_STATUS_T load_params(PRL_MGR_LOAD_STATE_T *state,
     if (state->file_size < sizeof(header)) {
         return PRL_MGR_ERR_FORMAT;
     }
-    if (!prl_mgr_read(state, &header, offsetof(PRL_PARAMS_IMAGE_HEADER, crc)) ||
-        !prl_mgr_read_raw(state, &header.crc, sizeof(header.crc))) {
-        return PRL_MGR_ERR_FILE_READ;
+    PRL_MGR_STATUS_T status = read_header(state, &header);
+    if (status != PRL_MGR_OK) {
+        return status;
     }
     if (!validate_header(&header, state->file_size)) {
         return PRL_MGR_ERR_FORMAT;
     }
-    PRL_MGR_STATUS_T status = alloc_context(&header, ctx);
+    status = alloc_context(&header, ctx);
     if (status != PRL_MGR_OK) {
         return status;
     }

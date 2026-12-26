@@ -20,9 +20,12 @@ PRL_MGR_STATUS_T prl_mgr_close(PRL_MGR_LOAD_STATE_T *state);
 
 /* Exact forward reads. read and skip include bytes in CRC; raw does not.
  * Any read failure terminates the load; pos tracks actual bytes consumed. */
-bool prl_mgr_read_raw(PRL_MGR_LOAD_STATE_T *state, void *dst, size_t size);
-bool prl_mgr_read(PRL_MGR_LOAD_STATE_T *state, void *dst, size_t size);
-bool prl_mgr_skip(PRL_MGR_LOAD_STATE_T *state, size_t size);
+PRL_MGR_STATUS_T prl_mgr_read_raw(PRL_MGR_LOAD_STATE_T *state, void *dst, size_t size);
+PRL_MGR_STATUS_T prl_mgr_read(PRL_MGR_LOAD_STATE_T *state, void *dst, size_t size);
+PRL_MGR_STATUS_T prl_mgr_skip(PRL_MGR_LOAD_STATE_T *state, size_t size);
+
+/* Update CRC from an already read buffer; does not change file position. */
+void prl_mgr_update_crc(PRL_MGR_LOAD_STATE_T *state, const void *src, size_t size);
 
 /* При отказе выделения *addr не меняется. Нулевой адрес можно освобождать. */
 PRL_MGR_STATUS_T prl_mgr_alloc_shared(size_t size, OSADDRESS *addr);
