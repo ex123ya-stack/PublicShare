@@ -1,0 +1,25 @@
+/*
+ * Parameter declarations.
+ *
+ * A project adds declarations here using:
+ * PRL_PARAM(key, type, flags, default_value)
+ *
+ * A subsystem may provide extra type and default-value dependencies through
+ * the two optional include passes below.
+ *
+ * This file intentionally has no include guard.
+ */
+
+#ifdef PRL_PARAMS_INCLUDE_TYPES
+/* Include headers declaring custom parameter types here. */
+/* #include "project-parameter-types.h" */
+#endif
+
+#ifdef PRL_PARAMS_INCLUDE_DEPS
+/* Include headers defining flags/default-value constants here. */
+/* #include "project-parameter-defaults.h" */
+#endif
+
+/* Example (replace with actual project declarations):
+ * PRL_PARAM(EXAMPLE_VALUE, uint32_t, 0U, 100U)
+ */
