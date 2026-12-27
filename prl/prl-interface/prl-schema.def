@@ -1,0 +1,5 @@
+/*
+ * Central X-macro registry. No include guard: included repeatedly with
+ * different PRL_PARAM definitions and PRL_PARAMS_INCLUDE_* switches.
+ */
+#include "params/params.def"
