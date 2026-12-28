@@ -27,23 +27,20 @@ PRL_MGR_STATUS_T prl_mgr_utils_close(int fd)
     /* Do not retry close blindly: the descriptor may already be released. */
     return close(fd) == 0 ? PRL_MGR_SUCCESS : PRL_MGR_ERR_FILE_CLOSE;
 }
-PRL_MGR_STATUS_T prl_mgr_utils_file_size(int fd, size_t *file_size)
+PRL_MGR_STATUS_T prl_mgr_utils_file_size(int fd, off_t *file_size)
 {
     if (!file_size) return PRL_MGR_NULL_ARG;
     struct stat st; int r;
     do { r = fstat(fd, &st); } while (r < 0 && errno == EINTR);
     if (r < 0) return PRL_MGR_ERR_FILE_STAT;
-    if (st.st_size < 0 || (uintmax_t)st.st_size > SIZE_MAX) return PRL_MGR_ERR_FILE_SIZE;
-    *file_size = (size_t)st.st_size;
+    *file_size = st.st_size;
     return PRL_MGR_SUCCESS;
 }
-PRL_MGR_STATUS_T prl_mgr_utils_seek(int fd, size_t offset)
+PRL_MGR_STATUS_T prl_mgr_utils_seek(int fd, off_t offset, int whence)
 {
-    off_t pos = (off_t)offset;
-    if (pos < 0 || (uintmax_t)pos != (uintmax_t)offset) return PRL_MGR_ERR_FILE_SEEK;
     off_t r;
-    do { r = lseek(fd, pos, SEEK_SET); } while (r == (off_t)-1 && errno == EINTR);
-    return r == pos ? PRL_MGR_SUCCESS : PRL_MGR_ERR_FILE_SEEK;
+    do { r = lseek(fd, offset, whence); } while (r == (off_t)-1 && errno == EINTR);
+    return r == (off_t)-1 ? PRL_MGR_ERR_FILE_SEEK : PRL_MGR_SUCCESS;
 }
 PRL_MGR_STATUS_T prl_mgr_utils_read(int fd, void *buffer, size_t size, size_t *nread)
 {
