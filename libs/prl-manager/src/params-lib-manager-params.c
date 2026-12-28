@@ -12,7 +12,7 @@
 #ifndef REGION_ALIGN
 #define REGION_ALIGN PRL_MGR_ALLOC_ALIGN
 #endif
-/* CRC32_INIT is supplied by the existing project/image implementation. */
+/* Константа CRC32_INIT определяется в существующей реализации формата образа. */
 
 _Static_assert(PRL_MGR_ALLOC_ALIGN > 0U &&
                (PRL_MGR_ALLOC_ALIGN & (PRL_MGR_ALLOC_ALIGN - 1U)) == 0U,
@@ -46,11 +46,11 @@ static PRL_MGR_STATUS_T load_descs(int fd, const PRL_PARAMS_IMAGE_HEADER *header
         status = prl_mgr_utils_read_exact(fd, &desc, sizeof(desc));
         if (status != PRL_MGR_SUCCESS) return status;
 
-        /* FIX: subtraction check avoids overflow in offset + size. */
+        /* Проверка через разность исключает переполнение при сложении смещения и размера. */
         if (desc.size == 0U || desc.offset > header->data_size ||
             desc.size > header->data_size - desc.offset) return PRL_MGR_FMT_ERR;
 
-        /* FIX: metadata fields belong to the nested info member. */
+        /* Поля метаданных входят в состав структуры info. */
         context->descs[i] = (PRL_PARAM_DESC_T) {
             .offset = desc.offset,
             .info = { .size = desc.size, .flags = desc.flags, .updated_at = 0U }
@@ -95,7 +95,7 @@ static PRL_MGR_STATUS_T alloc_context(const PRL_PARAMS_IMAGE_HEADER *header,
 
 static PRL_MGR_STATUS_T verify_crc(int fd, const PRL_PARAMS_IMAGE_HEADER *header)
 {
-    /* FIX: the read buffer is outside the loop, not allocated per iteration. */
+    /* Буфер чтения используется на протяжении всей проверки CRC. */
     uint8_t buffer[256];
     uint32_t crc = ose_crc32(CRC32_INIT, (const unsigned char *)header,
                              (int)offsetof(PRL_PARAMS_IMAGE_HEADER, crc));
@@ -121,7 +121,7 @@ static PRL_MGR_STATUS_T load_header(int fd, PRL_PARAMS_IMAGE_HEADER *header,
         (header->data_align & (header->data_align - 1U)) != 0U)
         return PRL_MGR_FMT_ERR;
 
-    /* uint16_t IDs are dense descriptor indices: valid indices 0..65535. */
+    /* Идентификаторы uint16_t соответствуют индексам дескрипторов от 0 до 65535. */
     if (header->desc_count > (uint32_t)UINT16_MAX + UINT32_C(1))
         return PRL_MGR_FMT_ERR;
 
@@ -129,7 +129,7 @@ static PRL_MGR_STATUS_T load_header(int fd, PRL_PARAMS_IMAGE_HEADER *header,
         header->data_offset < sizeof(*header) || header->data_offset > file_size)
         return PRL_MGR_FMT_ERR;
 
-    /* Check both section ends without overflowing and reject overlap. */
+    /* Проверка границ секций без переполнения и исключение их пересечения. */
     bool desc_first = header->desc_offset < header->data_offset;
     size_t desc_limit = desc_first ? header->data_offset : file_size;
     size_t data_limit = desc_first ? file_size : header->desc_offset;
@@ -141,7 +141,7 @@ static PRL_MGR_STATUS_T load_header(int fd, PRL_PARAMS_IMAGE_HEADER *header,
     return PRL_MGR_SUCCESS;
 }
 
-/* On error, free the allocation. The image must not change during this load. */
+/* При ошибке выделенная память освобождается. Образ не должен изменяться во время загрузки. */
 static PRL_MGR_STATUS_T load_context(int fd, PRL_PARAMS_CONTEXT_T **context,
                                      size_t *shared_size)
 {
