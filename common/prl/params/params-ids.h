@@ -4,7 +4,6 @@
 enum {
 #define PRL_PARAM(key, type, flags, default_value) PRL_PARAMS_ID_OF_##key,
 #include "../prl-schema.def"
-#undef PRL_PARAM
     PRL_PARAMS_COUNT
 };
 #define PRL_PARAM_ID(key) PRL_PARAMS_ID_OF_##key
