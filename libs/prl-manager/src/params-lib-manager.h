@@ -19,7 +19,7 @@ enum {
     PRL_MGR_ERR_ENV_SET    = 1U << 12
 };
 PRL_MGR_STATUS_T prl_mgr_init_params(const char *path);
-/* Future subsystems; not implemented yet. */
+/* Подсистемы пока не реализованы. */
 /* PRL_MGR_STATUS_T prl_mgr_init_arrays(const char *path); */
 /* PRL_MGR_STATUS_T prl_mgr_init_consts(const char *path); */
 #endif
