@@ -25,10 +25,10 @@ Call once from one startup task before clients run.
 This source has not been built against the target OSE SDK. Define
 PRL_MGR_SHARED_MMAP_FLAGS to the real flags that make the region visible to
 clients at the published address. Verify mmap/munmap against the target memory
-API, and verify OSADDRESS, set_envp, ose_crc32, CRC32_INIT and include paths.
+API, and verify OSADDRESS, set_envp, ose_crc32, CRC32_INIT, CRC32_GOOD, PROCESS and include paths.
 Also reconcile status values with any existing manager ABI.
 
-The image header here follows params_new/include/params-lib-param-image.h:
-24-byte header and 8-byte descriptor. Do not silently change its packing or
-fields. The test fixture header under prl-loader/tests/fixture is a host-test
-ABI and is not the production format.
+The image consists of a 20-byte header, 8-byte descriptors, data and a
+4-byte CRC trailer at EOF. Section bounds exclude the trailer. The generator
+must append the CRC in the byte order and finalization required by OSE so
+that CRC over the complete file equals CRC32_GOOD. This changes the old ABI.
