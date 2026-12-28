@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <fcntl.h>
+#include <unistd.h>
 #include <ose.h>
 
 #ifndef REGION_ALIGN
@@ -29,7 +30,7 @@ _Static_assert(offsetof(PRL_PARAMS_IMAGE_HEADER, crc) + sizeof(uint32_t) ==
 static PRL_MGR_STATUS_T load_data(int fd, const PRL_PARAMS_IMAGE_HEADER *h,
                                   PRL_PARAMS_CONTEXT_T *ctx)
 {
-    PRL_MGR_STATUS_T s = prl_mgr_utils_seek(fd, h->data_offset);
+    PRL_MGR_STATUS_T s = prl_mgr_utils_seek(fd, (off_t)h->data_offset, SEEK_SET);
     if (s != PRL_MGR_SUCCESS) return s;
     return prl_mgr_utils_read_exact(fd, ctx->data, h->data_size);
 }
@@ -37,7 +38,7 @@ static PRL_MGR_STATUS_T load_data(int fd, const PRL_PARAMS_IMAGE_HEADER *h,
 static PRL_MGR_STATUS_T load_descs(int fd, const PRL_PARAMS_IMAGE_HEADER *h,
                                    PRL_PARAMS_CONTEXT_T *ctx)
 {
-    PRL_MGR_STATUS_T s = prl_mgr_utils_seek(fd, h->desc_offset);
+    PRL_MGR_STATUS_T s = prl_mgr_utils_seek(fd, (off_t)h->desc_offset, SEEK_SET);
     if (s != PRL_MGR_SUCCESS) return s;
 
     for (size_t i = 0; i < h->desc_count; ++i) {
@@ -144,12 +145,14 @@ static PRL_MGR_STATUS_T load_header(int fd, PRL_PARAMS_IMAGE_HEADER *h,
 static PRL_MGR_STATUS_T load_context(int fd, PRL_PARAMS_CONTEXT_T **out,
                                      size_t *shared_size)
 {
-    size_t file_size;
+    off_t file_size;
     PRL_MGR_STATUS_T s = prl_mgr_utils_file_size(fd, &file_size);
     if (s != PRL_MGR_SUCCESS) return s;
+    if (file_size < 0 || (uintmax_t)file_size > SIZE_MAX)
+        return PRL_MGR_ERR_FILE_SIZE;
 
     PRL_PARAMS_IMAGE_HEADER h;
-    s = load_header(fd, &h, file_size);
+    s = load_header(fd, &h, (size_t)file_size);
     if (s != PRL_MGR_SUCCESS) return s;
 
     s = verify_crc(fd, &h);
