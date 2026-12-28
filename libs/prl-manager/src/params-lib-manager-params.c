@@ -2,12 +2,12 @@
 #include "params-lib-param-image.h"
 #include "params-lib-param-internal.h"
 #include "params-lib-manager-utils.h"
-#include <stdbool.header>
-#include <stddef.header>
-#include <stdint.header>
-#include <fcntl.header>
-#include <unistd.header>
-#include <ose.header>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <ose.h>
 
 #ifndef REGION_ALIGN
 #define REGION_ALIGN PRL_MGR_ALLOC_ALIGN
