@@ -15,10 +15,10 @@
 
 PRL_MGR_STATUS_T prl_mgr_utils_open(int *fd, const char *path, int flags, mode_t mode)
 {
-    int r;
-    do { r = open(path, flags, mode); } while (r < 0 && errno == EINTR);
-    if (r < 0) return PRL_MGR_ERR_FILE_OPEN;
-    *fd = r;
+    int result;
+    do { result = open(path, flags, mode); } while (result < 0 && errno == EINTR);
+    if (result < 0) return PRL_MGR_ERR_FILE_OPEN;
+    *fd = result;
     return PRL_MGR_SUCCESS;
 }
 PRL_MGR_STATUS_T prl_mgr_utils_close(int fd)
@@ -28,36 +28,36 @@ PRL_MGR_STATUS_T prl_mgr_utils_close(int fd)
 }
 PRL_MGR_STATUS_T prl_mgr_utils_file_size(int fd, off_t *file_size)
 {
-    struct stat st; int r;
-    do { r = fstat(fd, &st); } while (r < 0 && errno == EINTR);
-    if (r < 0) return PRL_MGR_ERR_FILE_STAT;
-    *file_size = st.st_size;
+    struct stat stat_info; int result;
+    do { result = fstat(fd, &stat_info); } while (result < 0 && errno == EINTR);
+    if (result < 0) return PRL_MGR_ERR_FILE_STAT;
+    *file_size = stat_info.st_size;
     return PRL_MGR_SUCCESS;
 }
 PRL_MGR_STATUS_T prl_mgr_utils_seek(int fd, off_t offset, int whence)
 {
-    off_t r;
-    do { r = lseek(fd, offset, whence); } while (r == (off_t)-1 && errno == EINTR);
-    return r == (off_t)-1 ? PRL_MGR_ERR_FILE_SEEK : PRL_MGR_SUCCESS;
+    off_t result;
+    do { result = lseek(fd, offset, whence); } while (result == (off_t)-1 && errno == EINTR);
+    return result == (off_t)-1 ? PRL_MGR_ERR_FILE_SEEK : PRL_MGR_SUCCESS;
 }
 PRL_MGR_STATUS_T prl_mgr_utils_read(int fd, void *buffer, size_t size, size_t *nread)
 {
     if (!size) { *nread = 0; return PRL_MGR_SUCCESS; }
     if (size > (size_t)SSIZE_MAX) size = (size_t)SSIZE_MAX;
-    ssize_t r;
-    do { r = read(fd, buffer, size); } while (r < 0 && errno == EINTR);
-    if (r < 0) return PRL_MGR_ERR_FILE_READ;
-    *nread = (size_t)r;
+    ssize_t result;
+    do { result = read(fd, buffer, size); } while (result < 0 && errno == EINTR);
+    if (result < 0) return PRL_MGR_ERR_FILE_READ;
+    *nread = (size_t)result;
     return PRL_MGR_SUCCESS;
 }
 PRL_MGR_STATUS_T prl_mgr_utils_read_exact(int fd, void *buffer, size_t size)
 {
-    uint8_t *p = (uint8_t *)buffer;
+    uint8_t *ptr = (uint8_t *)buffer;
     while (size) {
-        size_t n; PRL_MGR_STATUS_T s = prl_mgr_utils_read(fd, p, size, &n);
-        if (s != PRL_MGR_SUCCESS) return s;
-        if (!n) return PRL_MGR_ERR_FILE_READ;
-        p += n; size -= n;
+        size_t nread; PRL_MGR_STATUS_T status = prl_mgr_utils_read(fd, ptr, size, &nread);
+        if (status != PRL_MGR_SUCCESS) return status;
+        if (!nread) return PRL_MGR_ERR_FILE_READ;
+        ptr += nread; size -= nread;
     }
     return PRL_MGR_SUCCESS;
 }
@@ -65,15 +65,15 @@ PRL_MGR_STATUS_T prl_mgr_utils_alloc_shared(size_t size, OSADDRESS *addr)
 {
     if (!size) return PRL_MGR_ERR_MM_ALLOC;
     /* OSE ADAPTATION: replace mmap if target uses a different memory API. */
-    void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, PRL_MGR_SHARED_MMAP_FLAGS, -1, 0);
-    if (p == MAP_FAILED) return PRL_MGR_ERR_MM_ALLOC;
-    uintptr_t u = (uintptr_t)p; OSADDRESS a = (OSADDRESS)u;
-    if (!p || u % PRL_MGR_ALLOC_ALIGN || (uintptr_t)a != u) {
-        PRL_MGR_STATUS_T s = PRL_MGR_ERR_MM_ALLOC;
-        if (munmap(p, size) != 0) s |= PRL_MGR_ERR_MM_FREE;
-        return s;
+    void *ptr = mmap(NULL, size, PROT_READ | PROT_WRITE, PRL_MGR_SHARED_MMAP_FLAGS, -1, 0);
+    if (ptr == MAP_FAILED) return PRL_MGR_ERR_MM_ALLOC;
+    uintptr_t address = (uintptr_t)ptr; OSADDRESS shared_addr = (OSADDRESS)address;
+    if (!ptr || address % PRL_MGR_ALLOC_ALIGN || (uintptr_t)shared_addr != address) {
+        PRL_MGR_STATUS_T status = PRL_MGR_ERR_MM_ALLOC;
+        if (munmap(ptr, size) != 0) status |= PRL_MGR_ERR_MM_FREE;
+        return status;
     }
-    *addr = a;
+    *addr = shared_addr;
     return PRL_MGR_SUCCESS;
 }
 PRL_MGR_STATUS_T prl_mgr_utils_free_shared(OSADDRESS addr, size_t size)
