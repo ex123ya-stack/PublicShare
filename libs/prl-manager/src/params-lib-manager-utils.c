@@ -8,7 +8,7 @@
 #include <unistd.h>
 #include <ose.h>
 
-/* OSE ADAPTATION: define real flags for a shared mapping visible at same address. */
+/* Для OSE необходимо задать флаги общей памяти, доступной по одинаковому адресу. */
 #ifndef PRL_MGR_SHARED_MMAP_FLAGS
 #error "Define PRL_MGR_SHARED_MMAP_FLAGS for your target OSE configuration"
 #endif
@@ -23,7 +23,7 @@ PRL_MGR_STATUS_T prl_mgr_utils_open(int *fd, const char *path, int flags, mode_t
 }
 PRL_MGR_STATUS_T prl_mgr_utils_close(int fd)
 {
-    /* Do not retry close blindly: the descriptor may already be released. */
+    /* Повторный вызов close небезопасен: дескриптор уже мог быть освобождён. */
     return close(fd) == 0 ? PRL_MGR_SUCCESS : PRL_MGR_ERR_FILE_CLOSE;
 }
 PRL_MGR_STATUS_T prl_mgr_utils_file_size(int fd, off_t *file_size)
@@ -64,7 +64,7 @@ PRL_MGR_STATUS_T prl_mgr_utils_read_exact(int fd, void *buffer, size_t size)
 PRL_MGR_STATUS_T prl_mgr_utils_alloc_shared(size_t size, OSADDRESS *addr)
 {
     if (!size) return PRL_MGR_ERR_MM_ALLOC;
-    /* OSE ADAPTATION: replace mmap if target uses a different memory API. */
+    /* Для OSE заменить mmap, если используется другой интерфейс выделения памяти. */
     void *ptr = mmap(NULL, size, PROT_READ | PROT_WRITE, PRL_MGR_SHARED_MMAP_FLAGS, -1, 0);
     if (ptr == MAP_FAILED) return PRL_MGR_ERR_MM_ALLOC;
     uintptr_t address = (uintptr_t)ptr; OSADDRESS shared_addr = (OSADDRESS)address;
@@ -78,12 +78,12 @@ PRL_MGR_STATUS_T prl_mgr_utils_alloc_shared(size_t size, OSADDRESS *addr)
 }
 PRL_MGR_STATUS_T prl_mgr_utils_free_shared(OSADDRESS addr, size_t size)
 {
-    /* OSE ADAPTATION: replace if target frees by address only. */
+    /* Для OSE адаптировать вызов, если память освобождается только по адресу. */
     return munmap((void *)(uintptr_t)addr, size) == 0 ? PRL_MGR_SUCCESS : PRL_MGR_ERR_MM_FREE;
 }
 PRL_MGR_STATUS_T prl_mgr_utils_set_envp(const char *name, void *context)
 {
-    /* Project convention: nonzero set_envp() result means success. */
+    /* По соглашению проекта ненулевой результат set_envp означает успех. */
     return set_envp(0, name, context) ? PRL_MGR_SUCCESS : PRL_MGR_ERR_ENV_SET;
 }
 size_t prl_mgr_utils_align_up(size_t size, size_t alignment)
