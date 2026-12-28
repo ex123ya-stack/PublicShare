@@ -2,12 +2,12 @@
 #include "params-lib-param-image.h"
 #include "params-lib-param-internal.h"
 #include "params-lib-manager-utils.h"
-#include <stdbool.h>
-#include <stddef.h>
-#include <stdint.h>
-#include <fcntl.h>
-#include <unistd.h>
-#include <ose.h>
+#include <stdbool.header>
+#include <stddef.header>
+#include <stdint.header>
+#include <fcntl.header>
+#include <unistd.header>
+#include <ose.header>
 
 #ifndef REGION_ALIGN
 #define REGION_ALIGN PRL_MGR_ALLOC_ALIGN
@@ -27,149 +27,149 @@ _Static_assert(offsetof(PRL_PARAMS_IMAGE_HEADER, crc) + sizeof(uint32_t) ==
                sizeof(PRL_PARAMS_IMAGE_HEADER),
                "Invalid image header layout");
 
-static PRL_MGR_STATUS_T load_data(int fd, const PRL_PARAMS_IMAGE_HEADER *h,
-                                  PRL_PARAMS_CONTEXT_T *ctx)
+static PRL_MGR_STATUS_T load_data(int fd, const PRL_PARAMS_IMAGE_HEADER *header,
+                                  PRL_PARAMS_CONTEXT_T *context)
 {
-    PRL_MGR_STATUS_T s = prl_mgr_utils_seek(fd, (off_t)h->data_offset, SEEK_SET);
-    if (s != PRL_MGR_SUCCESS) return s;
-    return prl_mgr_utils_read_exact(fd, ctx->data, h->data_size);
+    PRL_MGR_STATUS_T status = prl_mgr_utils_seek(fd, (off_t)header->data_offset, SEEK_SET);
+    if (status != PRL_MGR_SUCCESS) return status;
+    return prl_mgr_utils_read_exact(fd, context->data, header->data_size);
 }
 
-static PRL_MGR_STATUS_T load_descs(int fd, const PRL_PARAMS_IMAGE_HEADER *h,
-                                   PRL_PARAMS_CONTEXT_T *ctx)
+static PRL_MGR_STATUS_T load_descs(int fd, const PRL_PARAMS_IMAGE_HEADER *header,
+                                   PRL_PARAMS_CONTEXT_T *context)
 {
-    PRL_MGR_STATUS_T s = prl_mgr_utils_seek(fd, (off_t)h->desc_offset, SEEK_SET);
-    if (s != PRL_MGR_SUCCESS) return s;
+    PRL_MGR_STATUS_T status = prl_mgr_utils_seek(fd, (off_t)header->desc_offset, SEEK_SET);
+    if (status != PRL_MGR_SUCCESS) return status;
 
-    for (size_t i = 0; i < h->desc_count; ++i) {
-        PRL_PARAM_IMAGE_DESC_T d;
-        s = prl_mgr_utils_read_exact(fd, &d, sizeof(d));
-        if (s != PRL_MGR_SUCCESS) return s;
+    for (size_t i = 0; i < header->desc_count; ++i) {
+        PRL_PARAM_IMAGE_DESC_T desc;
+        status = prl_mgr_utils_read_exact(fd, &desc, sizeof(desc));
+        if (status != PRL_MGR_SUCCESS) return status;
 
         /* FIX: subtraction check avoids overflow in offset + size. */
-        if (d.size == 0U || d.offset > h->data_size ||
-            d.size > h->data_size - d.offset) return PRL_MGR_FMT_ERR;
+        if (desc.size == 0U || desc.offset > header->data_size ||
+            desc.size > header->data_size - desc.offset) return PRL_MGR_FMT_ERR;
 
         /* FIX: metadata fields belong to the nested info member. */
-        ctx->descs[i] = (PRL_PARAM_DESC_T) {
-            .offset = d.offset,
-            .info = { .size = d.size, .flags = d.flags, .updated_at = 0U }
+        context->descs[i] = (PRL_PARAM_DESC_T) {
+            .offset = desc.offset,
+            .info = { .size = desc.size, .flags = desc.flags, .updated_at = 0U }
         };
     }
     return PRL_MGR_SUCCESS;
 }
 
-static PRL_MGR_STATUS_T free_context(PRL_PARAMS_CONTEXT_T *ctx, size_t size)
+static PRL_MGR_STATUS_T free_context(PRL_PARAMS_CONTEXT_T *context, size_t size)
 {
-    return prl_mgr_utils_free_shared((OSADDRESS)(uintptr_t)ctx, size);
+    return prl_mgr_utils_free_shared((OSADDRESS)(uintptr_t)context, size);
 }
 
-static PRL_MGR_STATUS_T alloc_context(const PRL_PARAMS_IMAGE_HEADER *h,
-                                      PRL_PARAMS_CONTEXT_T **out, size_t *shared_size)
+static PRL_MGR_STATUS_T alloc_context(const PRL_PARAMS_IMAGE_HEADER *header,
+                                      PRL_PARAMS_CONTEXT_T **context, size_t *shared_size)
 {
     size_t descs_offset = prl_mgr_utils_align_up(
         sizeof(PRL_PARAMS_CONTEXT_T), _Alignof(PRL_PARAM_DESC_T));
-    if (h->desc_count > (SIZE_MAX - descs_offset) / sizeof(PRL_PARAM_DESC_T))
+    if (header->desc_count > (SIZE_MAX - descs_offset) / sizeof(PRL_PARAM_DESC_T))
         return PRL_MGR_FMT_ERR;
 
-    size_t descs_end = descs_offset + h->desc_count * sizeof(PRL_PARAM_DESC_T);
-    if (descs_end > SIZE_MAX - (h->data_align - 1U)) return PRL_MGR_FMT_ERR;
+    size_t descs_end = descs_offset + header->desc_count * sizeof(PRL_PARAM_DESC_T);
+    if (descs_end > SIZE_MAX - (header->data_align - 1U)) return PRL_MGR_FMT_ERR;
 
-    size_t data_offset = prl_mgr_utils_align_up(descs_end, h->data_align);
-    if (h->data_size > SIZE_MAX - data_offset) return PRL_MGR_FMT_ERR;
+    size_t data_offset = prl_mgr_utils_align_up(descs_end, header->data_align);
+    if (header->data_size > SIZE_MAX - data_offset) return PRL_MGR_FMT_ERR;
 
-    size_t total_size = data_offset + h->data_size;
+    size_t total_size = data_offset + header->data_size;
     OSADDRESS addr;
-    PRL_MGR_STATUS_T s = prl_mgr_utils_alloc_shared(total_size, &addr);
-    if (s != PRL_MGR_SUCCESS) return s;
+    PRL_MGR_STATUS_T status = prl_mgr_utils_alloc_shared(total_size, &addr);
+    if (status != PRL_MGR_SUCCESS) return status;
 
     uint8_t *base = (uint8_t *)(uintptr_t)addr;
-    PRL_PARAMS_CONTEXT_T *ctx = (PRL_PARAMS_CONTEXT_T *)base;
-    ctx->descs = (PRL_PARAM_DESC_T *)(base + descs_offset);
-    ctx->data = base + data_offset;
-    ctx->desc_count = h->desc_count;
-    *out = ctx;
+    PRL_PARAMS_CONTEXT_T *new_context = (PRL_PARAMS_CONTEXT_T *)base;
+    new_context->descs = (PRL_PARAM_DESC_T *)(base + descs_offset);
+    new_context->data = base + data_offset;
+    new_context->desc_count = header->desc_count;
+    *context = new_context;
     *shared_size = total_size;
     return PRL_MGR_SUCCESS;
 }
 
-static PRL_MGR_STATUS_T verify_crc(int fd, const PRL_PARAMS_IMAGE_HEADER *h)
+static PRL_MGR_STATUS_T verify_crc(int fd, const PRL_PARAMS_IMAGE_HEADER *header)
 {
     /* FIX: the read buffer is outside the loop, not allocated per iteration. */
     uint8_t buffer[256];
-    uint32_t crc = ose_crc32(CRC32_INIT, (const unsigned char *)h,
+    uint32_t crc = ose_crc32(CRC32_INIT, (const unsigned char *)header,
                              (int)offsetof(PRL_PARAMS_IMAGE_HEADER, crc));
     for (;;) {
         size_t nread;
-        PRL_MGR_STATUS_T s = prl_mgr_utils_read(fd, buffer, sizeof(buffer), &nread);
-        if (s != PRL_MGR_SUCCESS) return s;
+        PRL_MGR_STATUS_T status = prl_mgr_utils_read(fd, buffer, sizeof(buffer), &nread);
+        if (status != PRL_MGR_SUCCESS) return status;
         if (nread == 0U) break;
         crc = ose_crc32(crc, buffer, (int)nread);
     }
-    return crc == h->crc ? PRL_MGR_SUCCESS : PRL_MGR_CORRUPTED_ERR;
+    return crc == header->crc ? PRL_MGR_SUCCESS : PRL_MGR_CORRUPTED_ERR;
 }
 
-static PRL_MGR_STATUS_T load_header(int fd, PRL_PARAMS_IMAGE_HEADER *h,
+static PRL_MGR_STATUS_T load_header(int fd, PRL_PARAMS_IMAGE_HEADER *header,
                                     size_t file_size)
 {
-    PRL_MGR_STATUS_T s = prl_mgr_utils_read_exact(fd, h, sizeof(*h));
-    if (s != PRL_MGR_SUCCESS) return s;
+    PRL_MGR_STATUS_T status = prl_mgr_utils_read_exact(fd, header, sizeof(*header));
+    if (status != PRL_MGR_SUCCESS) return status;
 
-    if (h->magic != PRL_PARAMS_SIGNATURE || h->desc_count == 0U ||
-        h->data_size == 0U || h->data_align == 0U ||
-        h->data_align > REGION_ALIGN ||
-        (h->data_align & (h->data_align - 1U)) != 0U)
+    if (header->magic != PRL_PARAMS_SIGNATURE || header->desc_count == 0U ||
+        header->data_size == 0U || header->data_align == 0U ||
+        header->data_align > REGION_ALIGN ||
+        (header->data_align & (header->data_align - 1U)) != 0U)
         return PRL_MGR_FMT_ERR;
 
     /* uint16_t IDs are dense descriptor indices: valid indices 0..65535. */
-    if (h->desc_count > (uint32_t)UINT16_MAX + UINT32_C(1))
+    if (header->desc_count > (uint32_t)UINT16_MAX + UINT32_C(1))
         return PRL_MGR_FMT_ERR;
 
-    if (h->desc_offset < sizeof(*h) || h->desc_offset > file_size ||
-        h->data_offset < sizeof(*h) || h->data_offset > file_size)
+    if (header->desc_offset < sizeof(*header) || header->desc_offset > file_size ||
+        header->data_offset < sizeof(*header) || header->data_offset > file_size)
         return PRL_MGR_FMT_ERR;
 
     /* Check both section ends without overflowing and reject overlap. */
-    bool desc_first = h->desc_offset < h->data_offset;
-    size_t desc_limit = desc_first ? h->data_offset : file_size;
-    size_t data_limit = desc_first ? file_size : h->desc_offset;
-    if (h->desc_count >
-            (desc_limit - h->desc_offset) / sizeof(PRL_PARAM_IMAGE_DESC_T) ||
-        h->data_size > data_limit - h->data_offset)
+    bool desc_first = header->desc_offset < header->data_offset;
+    size_t desc_limit = desc_first ? header->data_offset : file_size;
+    size_t data_limit = desc_first ? file_size : header->desc_offset;
+    if (header->desc_count >
+            (desc_limit - header->desc_offset) / sizeof(PRL_PARAM_IMAGE_DESC_T) ||
+        header->data_size > data_limit - header->data_offset)
         return PRL_MGR_FMT_ERR;
 
     return PRL_MGR_SUCCESS;
 }
 
 /* On error, free the allocation. The image must not change during this load. */
-static PRL_MGR_STATUS_T load_context(int fd, PRL_PARAMS_CONTEXT_T **out,
+static PRL_MGR_STATUS_T load_context(int fd, PRL_PARAMS_CONTEXT_T **context,
                                      size_t *shared_size)
 {
     off_t file_size;
-    PRL_MGR_STATUS_T s = prl_mgr_utils_file_size(fd, &file_size);
-    if (s != PRL_MGR_SUCCESS) return s;
+    PRL_MGR_STATUS_T status = prl_mgr_utils_file_size(fd, &file_size);
+    if (status != PRL_MGR_SUCCESS) return status;
     if (file_size < 0 || (uintmax_t)file_size > SIZE_MAX)
         return PRL_MGR_ERR_FILE_SIZE;
 
-    PRL_PARAMS_IMAGE_HEADER h;
-    s = load_header(fd, &h, (size_t)file_size);
-    if (s != PRL_MGR_SUCCESS) return s;
+    PRL_PARAMS_IMAGE_HEADER header;
+    status = load_header(fd, &header, (size_t)file_size);
+    if (status != PRL_MGR_SUCCESS) return status;
 
-    s = verify_crc(fd, &h);
-    if (s != PRL_MGR_SUCCESS) return s;
+    status = verify_crc(fd, &header);
+    if (status != PRL_MGR_SUCCESS) return status;
 
-    PRL_PARAMS_CONTEXT_T *ctx;
+    PRL_PARAMS_CONTEXT_T *new_context;
     size_t size;
-    s = alloc_context(&h, &ctx, &size);
-    if (s != PRL_MGR_SUCCESS) return s;
+    status = alloc_context(&header, &new_context, &size);
+    if (status != PRL_MGR_SUCCESS) return status;
 
-    s = load_descs(fd, &h, ctx);
-    if (s != PRL_MGR_SUCCESS) return s | free_context(ctx, size);
+    status = load_descs(fd, &header, new_context);
+    if (status != PRL_MGR_SUCCESS) return status | free_context(new_context, size);
 
-    s = load_data(fd, &h, ctx);
-    if (s != PRL_MGR_SUCCESS) return s | free_context(ctx, size);
+    status = load_data(fd, &header, new_context);
+    if (status != PRL_MGR_SUCCESS) return status | free_context(new_context, size);
 
-    *out = ctx;
+    *context = new_context;
     *shared_size = size;
     return PRL_MGR_SUCCESS;
 }
@@ -181,19 +181,19 @@ PRL_MGR_STATUS_T prl_mgr_init_params(const char *path)
     if (path == NULL) return PRL_MGR_NULL_ARG;
 
     int fd;
-    PRL_MGR_STATUS_T s = prl_mgr_utils_open(&fd, path, O_RDONLY, 0);
-    if (s != PRL_MGR_SUCCESS) return s;
+    PRL_MGR_STATUS_T status = prl_mgr_utils_open(&fd, path, O_RDONLY, 0);
+    if (status != PRL_MGR_SUCCESS) return status;
 
-    PRL_PARAMS_CONTEXT_T *ctx;
+    PRL_PARAMS_CONTEXT_T *context;
     size_t shared_size;
-    s = load_context(fd, &ctx, &shared_size);
-    if (s != PRL_MGR_SUCCESS) return s | prl_mgr_utils_close(fd);
+    status = load_context(fd, &context, &shared_size);
+    if (status != PRL_MGR_SUCCESS) return status | prl_mgr_utils_close(fd);
 
-    s = prl_mgr_utils_close(fd);
-    if (s != PRL_MGR_SUCCESS) return s | free_context(ctx, shared_size);
+    status = prl_mgr_utils_close(fd);
+    if (status != PRL_MGR_SUCCESS) return status | free_context(context, shared_size);
 
-    s = prl_mgr_utils_set_envp(PRL_PARAMS_CTX_ENV_NAME, ctx);
-    if (s != PRL_MGR_SUCCESS) return s | free_context(ctx, shared_size);
+    status = prl_mgr_utils_set_envp(PRL_PARAMS_CTX_ENV_NAME, context);
+    if (status != PRL_MGR_SUCCESS) return status | free_context(context, shared_size);
 
     published = true;
     return PRL_MGR_SUCCESS;
