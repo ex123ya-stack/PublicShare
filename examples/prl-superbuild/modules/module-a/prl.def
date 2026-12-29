@@ -1,0 +1,10 @@
+/* Без include guard: файл обрабатывается несколько раз. */
+#ifdef PRL_PARAMS_INCLUDE_TYPES
+#include "types.h"
+#endif
+
+#ifdef PRL_PARAMS_INCLUDE_DEPS
+#include "defaults.h"
+#endif
+
+PRL_PARAM(EXAMPLE_CONFIG, example_config_t, 0U, EXAMPLE_CONFIG_DEFAULT)

@@ -1,2 +1,0 @@
-/* Project schema. Intentionally has no include guard. */
-#include "params/params.def"

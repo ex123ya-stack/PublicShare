@@ -1,7 +1,0 @@
-cmake_minimum_required(VERSION 3.16)
-add_library(prl-manager STATIC src/params-lib-manager-params.c src/params-lib-manager-utils.c)
-target_include_directories(prl-manager PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_compile_features(prl-manager PRIVATE c_std_11)
-if(DEFINED PRL_MGR_SHARED_MMAP_FLAGS)
-  target_compile_definitions(prl-manager PRIVATE PRL_MGR_SHARED_MMAP_FLAGS=${PRL_MGR_SHARED_MMAP_FLAGS})
-endif()
