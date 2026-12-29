@@ -3,42 +3,39 @@ project(prl-superbuild-example LANGUAGES C)
 
 include(ExternalProject)
 
+# В примере используем toolchain корневой конфигурации, если он задан.
+set(LROA_TOOLCHAIN_FILE "${CMAKE_TOOLCHAIN_FILE}")
+
 # Пример расширения общей функции корневого CMake.
 # DEPENDS — цели других ExternalProject, CMAKE_ARGS — аргументы дочернего CMake.
 function(lroa_add_lib lib_dir)
     cmake_parse_arguments(PARSE_ARGV 1 LIB "" "" "DEPENDS;CMAKE_ARGS")
 
-    if(LIB_UNPARSED_ARGUMENTS OR LIB_KEYWORDS_MISSING_VALUES)
-        message(FATAL_ERROR "Invalid library arguments: ${ARGN}")
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${lib_dir}/CMakeLists.txt")
+        get_filename_component(lib_name ${lib_dir} NAME)
+        set(lib_src "${CMAKE_CURRENT_SOURCE_DIR}/${lib_dir}")
+        set(lib_binary "${CMAKE_BINARY_DIR}/libs/${lib_name}")
+
+        message(STATUS "Adding library: ${lib_dir} (build dir: ${lib_binary})")
+
+        ExternalProject_Add(${lib_name}
+            SOURCE_DIR ${lib_src}
+            BINARY_DIR ${lib_binary}
+            LIST_SEPARATOR "|"
+            CMAKE_ARGS
+                -DCMAKE_TOOLCHAIN_FILE=${LROA_TOOLCHAIN_FILE}
+                -DCMAKE_BUILD_TYPE=Release
+                ${LIB_CMAKE_ARGS}
+            BUILD_ALWAYS 1
+            DEPENDS ${LIB_DEPENDS}
+            INSTALL_COMMAND ""
+            LOG_CONFIGURE 1
+            LOG_BUILD 1
+            LOG_RESULT 1
+        )
+    else()
+        message(WARNING "Skipped library '${lib_dir}': no CMakeLists.txt found")
     endif()
-
-    get_filename_component(lib_src "${lib_dir}" ABSOLUTE
-                           BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
-    if(NOT EXISTS "${lib_src}/CMakeLists.txt")
-        message(FATAL_ERROR "Library CMakeLists.txt not found: ${lib_src}")
-    endif()
-
-    get_filename_component(lib_name "${lib_src}" NAME)
-    set(lib_binary "${CMAKE_BINARY_DIR}/libs/${lib_name}")
-
-    set(common_args "-DCMAKE_BUILD_TYPE=Release")
-    if(CMAKE_TOOLCHAIN_FILE)
-        list(APPEND common_args "-DCMAKE_TOOLCHAIN_FILE:FILEPATH=${CMAKE_TOOLCHAIN_FILE}")
-    endif()
-
-    ExternalProject_Add(${lib_name}
-        SOURCE_DIR      "${lib_src}"
-        BINARY_DIR      "${lib_binary}"
-        LIST_SEPARATOR  "|"
-        CMAKE_ARGS
-            ${common_args}
-            ${LIB_CMAKE_ARGS}
-        DEPENDS         ${LIB_DEPENDS}
-        BUILD_ALWAYS    1
-        INSTALL_COMMAND ""
-        LOG_CONFIGURE   1
-        LOG_BUILD       1
-    )
 endfunction()
 
 # В рабочем проекте используется уже существующий список путей.
